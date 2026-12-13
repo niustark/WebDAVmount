@@ -86,6 +86,13 @@ impl MetaStore {
         Some((entries, rec.saved))
     }
 
+    /// 丢掉某个目录的落盘缓存：新建 / 改名 / 删除之后必须调，
+    /// 否则内存缓存清了还会再读回这份旧列表，资源管理器里就像「文件没写进去」。
+    pub fn forget(&self, mount: &str, path: &str) {
+        let file = self.file_for(mount, path);
+        let _ = std::fs::remove_file(file);
+    }
+
     /// 存一份列表；内容没变化就不写盘，避免频繁擦写
     pub fn save(&self, mount: &str, path: &str, entries: &[DavEntry]) {
         let file = self.file_for(mount, path);

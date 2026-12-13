@@ -139,11 +139,19 @@ impl CacheMgr {
         }
     }
 
-    pub fn store(&self, key: &str, data: &[u8]) -> Result<PathBuf, String> {
-        let path = self.path_for(key);
+    pub fn store(&self, key: &str, data: &[u8]) -> Result<PathBuf, String> {        let path = self.path_for(key);
         fs::write(&path, data).map_err(|e| format!("写入缓存失败: {}", e))?;
         self.enforce_limit();
         Ok(path)
+    }
+
+    /// 重命名后把缓存文件挪到新 key 上：否则刚改完名再打开会重新下载一遍，
+    /// 而且未落盘的修改会因为读不到缓存而丢掉
+    pub fn rename_key(&self, from: &str, to: &str) {
+        let src = self.path_for(from);
+        if src.exists() {
+            let _ = fs::rename(&src, self.path_for(to));
+        }
     }
 
     pub fn enforce_limit(&self) {

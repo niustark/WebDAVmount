@@ -761,6 +761,61 @@ impl DavClient {
         Ok(())
     }
 
+    /// 重命名 / 移动：服务端 MOVE，客户端不用把文件拉下来再传一遍。
+    /// `overwrite` 对应 Overwrite 头（T/F），资源管理器里「覆盖已有文件」就是它。
+    pub fn move_to(&self, from: &str, to: &str, overwrite: bool) -> Result<(), String> {
+        if from == to {
+            return Ok(());
+        }
+        // Destination 必须是绝对 URL；用 url_for 再解析一次，顺便把中文和空格百分号编码
+        let destination = Url::parse(&self.url_for(to))
+            .map_err(|e| format!("目标路径不合法: {}", e))?
+            .to_string();
+        let resp = self
+            .execute(
+                Method::from_bytes(b"MOVE").unwrap(),
+                from,
+                vec![
+                    ("Destination", destination),
+                    ("Overwrite", if overwrite { "T" } else { "F" }.to_string()),
+                ],
+                None,
+            )
+            .map_err(|e| format!("MOVE 请求失败: {}", e))?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(format!("MOVE 返回 {}", status));
+        }
+        Ok(())
+    }
+
+    /// 服务端复制（COPY），给「复制粘贴」留的接口；
+    /// 有些网盘不支持 COPY，调用方要能接受失败再退回本地搬运。
+    pub fn copy_to(&self, from: &str, to: &str, overwrite: bool) -> Result<(), String> {
+        if from == to {
+            return Ok(());
+        }
+        let destination = Url::parse(&self.url_for(to))
+            .map_err(|e| format!("目标路径不合法: {}", e))?
+            .to_string();
+        let resp = self
+            .execute(
+                Method::from_bytes(b"COPY").unwrap(),
+                from,
+                vec![
+                    ("Destination", destination),
+                    ("Overwrite", if overwrite { "T" } else { "F" }.to_string()),
+                ],
+                None,
+            )
+            .map_err(|e| format!("COPY 请求失败: {}", e))?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(format!("COPY 返回 {}", status));
+        }
+        Ok(())
+    }
+
     /// 空闲探活：连根目录做一次 Depth:0 的 PROPFIND，
     /// 既能及早发现断网，也能让 NAT / 服务端的空闲超时不被触发。
     pub fn probe(&self) -> bool {

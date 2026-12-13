@@ -579,22 +579,105 @@ impl App {
                             .margin(egui::Margin::symmetric(6.0, 4.0)),
                     );
                 });
+                // 认证方式：界面上直接选，不用再手改 config.json。
+                // 右侧边缘跟上面 URL 框同一条竖线（标签宽了就把下拉框相应收窄）
                 ui.horizontal(|ui| {
-                    // 这一行的总宽度与上面两行一致：账号输入框左端、密码输入框右端各为边界
-                    ui.label("账号");
-                    ui.add_sized(
-                        [input_w, row_h],
-                        egui::TextEdit::singleline(&mut edit.user)
-                            .margin(egui::Margin::symmetric(6.0, 4.0)),
-                    );
-                    ui.label("密码");
-                    ui.add_sized(
-                        [input_w, row_h],
-                        egui::TextEdit::singleline(&mut edit.password)
-                            .password(true)
-                            .margin(egui::Margin::symmetric(6.0, 4.0)),
-                    );
+                    ui.label("认证方式");
+                    let lw = label_w(ui, "认证方式");
+                    let combo_w = (col_w - (lw - l1)).max(120.0);
+                    let current = AuthMode::parse(&edit.auth);
+                    egui::ComboBox::from_id_salt("auth_mode")
+                        .selected_text(current.label())
+                        .width(combo_w)
+                        .show_ui(ui, |ui| {
+                            for mode in AuthMode::ALL.iter() {
+                                let tip = match mode {
+                                    AuthMode::Basic => "最常见的 WebDAV 认证，123 网盘、坚果云、群晖都用它",
+                                    AuthMode::Digest => "先收 401 再按质询算摘要，支持 MD5 / MD5-sess；老式 NAS 常见",
+                                    AuthMode::Bearer => "直接带 Authorization: Bearer <token>，少数云服务用",
+                                    AuthMode::Cert => "双向 TLS：指定 PEM 证书与私钥，可再加一个私钥口令",
+                                };
+                                if ui
+                                    .selectable_label(current == *mode, mode.label())
+                                    .on_hover_text(tip)
+                                    .clicked()
+                                {
+                                    edit.auth = mode.key().to_string();
+                                }
+                            }
+                        });
                 });
+                ui.add_space(4.0);
+
+                // 账号密码 / 令牌 / 客户端证书，按选中的认证方式切换
+                match AuthMode::parse(&edit.auth) {
+                    AuthMode::Bearer => {
+                        ui.horizontal(|ui| {
+                            ui.label("令牌");
+                            let lw = label_w(ui, "令牌");
+                            let w = (col_w - (lw - l1)).max(120.0);
+                            ui.add_sized(
+                                [w, row_h],
+                                egui::TextEdit::singleline(&mut edit.token)
+                                    .password(true)
+                                    .hint_text("Bearer token")
+                                    .margin(egui::Margin::symmetric(6.0, 4.0)),
+                            )
+                            .on_hover_text("只存在本机 secrets.bin（DPAPI 加密），不会写进 config.json");
+                        });
+                    }
+                    AuthMode::Cert => {
+                        ui.horizontal(|ui| {
+                            ui.label("证书文件");
+                            let lw = label_w(ui, "证书文件");
+                            let w = (col_w - (lw - l1) - 62.0).max(80.0);
+                            ui.add_sized(
+                                [w, row_h],
+                                egui::TextEdit::singleline(&mut edit.cert_path)
+                                    .hint_text("PEM（证书 + 私钥）路径")
+                                    .margin(egui::Margin::symmetric(6.0, 4.0)),
+                            );
+                            if ui.add_sized([54.0, row_h], egui::Button::new("浏览")).clicked() {
+                                if let Some(p) = rfd::FileDialog::new()
+                                    .add_filter("证书 / 私钥", &["pem", "crt", "key", "p12", "pfx"])
+                                    .pick_file()
+                                {
+                                    edit.cert_path = p.to_string_lossy().to_string();
+                                }
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("证书口令");
+                            let lw = label_w(ui, "证书口令");
+                            let w = (col_w - (lw - l1)).max(120.0);
+                            ui.add_sized(
+                                [w, row_h],
+                                egui::TextEdit::singleline(&mut edit.cert_password)
+                                    .password(true)
+                                    .hint_text("私钥口令，没有就留空")
+                                    .margin(egui::Margin::symmetric(6.0, 4.0)),
+                            );
+                        });
+                    }
+                    _ => {
+                        ui.horizontal(|ui| {
+                            // 这一行的总宽度与上面两行一致：账号输入框左端、密码输入框右端各为边界
+                            ui.label("账号");
+                            ui.add_sized(
+                                [input_w, row_h],
+                                egui::TextEdit::singleline(&mut edit.user)
+                                    .margin(egui::Margin::symmetric(6.0, 4.0)),
+                            );
+                            ui.label("密码");
+                            ui.add_sized(
+                                [input_w, row_h],
+                                egui::TextEdit::singleline(&mut edit.password)
+                                    .password(true)
+                                    .margin(egui::Margin::symmetric(6.0, 4.0)),
+                            );
+                        });
+                    }
+                }
                 ui.add_space(10.0);
 
                 // 校验提示放在本窗口里，几秒后自动消失
@@ -646,6 +729,15 @@ impl App {
             item.cache_dir = self.settings.cache_dir.clone();
             if item.webdav_url.trim().is_empty() {
                 self.editor_error = Some(("服务器地址不能为空".to_string(), Instant::now()));
+                self.editing = Some(item);
+            } else if AuthMode::parse(&item.auth) == AuthMode::Cert
+                && item.cert_path.trim().is_empty()
+            {
+                self.editor_error =
+                    Some(("选「客户端证书」时得指定 PEM 证书文件".to_string(), Instant::now()));
+                self.editing = Some(item);
+            } else if AuthMode::parse(&item.auth) == AuthMode::Bearer && item.token.trim().is_empty() {
+                self.editor_error = Some(("选「Bearer」时得填令牌".to_string(), Instant::now()));
                 self.editing = Some(item);
             } else if self.instances.iter().any(|x| {
                 x.id != item.id

@@ -480,7 +480,8 @@ fn note_slow(op: &str, path: &str, started: Instant) {
 }
 
 pub struct Handle {
-    pub path: String,
+    /// 远端路径。重命名成功后要跟着改，否则后续写回会落到老路径上
+    pub path: std::sync::Mutex<String>,
     pub is_dir: bool,
     pub file: Option<Mutex<File>>,
     pub info: Mutex<FileInfo>,
@@ -505,7 +506,7 @@ impl Handle {
         info.last_access_time = stamp;
         info.change_time = stamp;
         Self {
-            path: path.to_string(),
+            path: std::sync::Mutex::new(path.to_string()),
             is_dir,
             file: None,
             info: Mutex::new(info),
@@ -830,10 +831,11 @@ impl WebDavFs {
         marker_name: &str,
         buffer: &mut [u8],
     ) -> FspResult<u32> {
-        let entries = self.list_dir(&context.path)?;
+        let dir_path = Self::path_of(context);
+        let entries = self.list_dir(&dir_path)?;
         if marker_name.is_empty() || marker_name == "." || marker_name == ".." {
             // 第一次进入这个目录，顺手把子目录预取掉
-            self.prefetch_children(&context.path, &entries);
+            self.prefetch_children(&dir_path, &entries);
         }
         let start = if marker_name.is_empty() || marker_name == "." || marker_name == ".." {
             0
@@ -1017,7 +1019,7 @@ impl FileSystemContext for WebDavFs {
             .unwrap_or_default();
         let t0 = Instant::now();
         let written = self.fill_dir(context, &marker_name, buffer)?;
-        note_slow("read_directory", &context.path, t0);
+        note_slow("read_directory", &Self::path_of(context), t0);
         Ok(written)
     }
 
@@ -1055,7 +1057,7 @@ impl FileSystemContext for WebDavFs {
             let t0 = Instant::now();
             let r = stream.read(buffer, offset);
             // 流式读取只在真的慢时记一条，播放卡顿可以直接对上时间点
-            note_slow("read(stream)", &context.path, t0);
+            note_slow("read(stream)", &Self::path_of(context), t0);
             return r;
         }
         let Some(file) = &context.file else {
@@ -1116,30 +1118,85 @@ impl FileSystemContext for WebDavFs {
         let is_dir = create_options & FILE_DIRECTORY_FILE != 0;
         if is_dir {
             self.dav.mkcol(&path).map_err(|_| FspError::WIN32(5))?;
-            if let Ok(mut map) = self.meta.lock() {
-                map.remove(&self.parent_of(&path));
-            }
         } else {
             self.dav.put(&path, &[]).map_err(|_| FspError::WIN32(5))?;
         }
+        // 新建完立刻让父目录缓存失效，资源管理器下一次刷新就能看到这个文件
+        self.invalidate_dir(&self.parent_of(&path));
         let handle = self.open_handle(&path, is_dir, 0, None)?;
         *file_info.as_mut() = handle.info.lock().unwrap().clone();
         Ok(Arc::new(handle))
     }
 
-    fn cleanup(&self, context: &Self::FileContext, _file_name: Option<&U16CStr>, _flags: u32) {
-        if context.delete_on_close.load(Ordering::SeqCst) {
-            let _ = self.dav.delete(&context.path);
+    fn cleanup(&self, context: &Self::FileContext, _file_name: Option<&U16CStr>, flags: u32) {
+        let path = Self::path_of(context);
+        // FspCleanupDelete = 0x01：资源管理器按 Delete 键时通常走这里（FILE_FLAG_DELETE_ON_CLOSE），
+        // 不一定先调 set_delete —— 只看 delete_on_close 会漏掉绝大多数删除请求
+        const FSP_CLEANUP_DELETE: u32 = 0x01;
+        if context.delete_on_close.load(Ordering::SeqCst) || flags & FSP_CLEANUP_DELETE != 0 {
+            if let Err(e) = self.dav.delete(&path) {
+                crate::tray::log(&format!("DELETE 失败 {}: {}", path, e));
+            }
             if let Ok(mut map) = self.meta.lock() {
                 map.clear();
             }
+            self.invalidate_dir(&self.parent_of(&path));
         }
         if context.dirty.load(Ordering::SeqCst) {
-            if let Ok(data) = std::fs::read(self.cache.path_for(&context.path)) {
-                let _ = self.dav.put(&context.path, &data);
+            if let Ok(data) = std::fs::read(self.cache.path_for(&path)) {
+                let _ = self.dav.put(&path, &data);
             }
             context.dirty.store(false, Ordering::SeqCst);
         }
+    }
+
+    /// 重命名 / 移动：直接发 MOVE，不把文件拉下来再传一遍。
+    /// WinFsp 传进来的 `new_file_name` 是完整路径（跟 create 一样）。
+    fn rename(
+        &self,
+        context: &Self::FileContext,
+        _file_name: &U16CStr,
+        new_file_name: &U16CStr,
+        replace_if_exists: bool,
+    ) -> FspResult<()> {
+        let from = Self::path_of(context);
+        let to = norm(&new_file_name.to_string_lossy());
+        if from.is_empty() || to.is_empty() || from == to {
+            return Ok(());
+        }
+        // 还有没落盘的修改：先按老路径写回去，再改名，避免丢内容
+        if context.dirty.load(Ordering::SeqCst) {
+            if let Ok(data) = std::fs::read(self.cache.path_for(&from)) {
+                self.dav.put(&from, &data).map_err(|_| FspError::WIN32(5))?;
+            }
+            context.dirty.store(false, Ordering::SeqCst);
+        }
+        match self.dav.move_to(&from, &to, replace_if_exists) {
+            Ok(()) => {}
+            Err(e) => {
+                crate::tray::log(&format!("MOVE 失败（{} → {}）：{}", from, to, e));
+                // 有些网盘（123 盘等）不实现 MOVE，只给 405/501/403。
+                // 小文件退回「下载再上传再删旧」，大文件直接报错，别偷偷搬几个 G
+                let size = context.info.lock().map(|i| i.file_size).unwrap_or(0);
+                const MAX_FALLBACK: u64 = 32 * 1024 * 1024;
+                if context.is_dir || size > MAX_FALLBACK {
+                    return Err(FspError::WIN32(5));
+                }
+                let data = self.dav.get(&from).map_err(|_| FspError::WIN32(5))?;
+                self.dav.put(&to, &data).map_err(|_| FspError::WIN32(5))?;
+                self.dav.delete(&from).map_err(|_| FspError::WIN32(5))?;
+                crate::tray::log(&format!("改走下载+上传成功（{} → {}）", from, to));
+            }
+        }
+        // 缓存文件跟着改名，重命名后立刻打开不用重新下载
+        self.cache.rename_key(&from, &to);
+        // 句柄改到新路径上：之后写回、删除都落在正确的位置
+        if let Ok(mut p) = context.path.lock() {
+            *p = to.clone();
+        }
+        self.invalidate_dir(&self.parent_of(&from));
+        self.invalidate_dir(&self.parent_of(&to));
+        Ok(())
     }
 
     fn set_delete(
@@ -1154,6 +1211,24 @@ impl FileSystemContext for WebDavFs {
 }
 
 impl WebDavFs {
+    /// 取句柄当前路径（重命名之后会变），锁失败时给空串让调用方按错误处理
+    fn path_of(context: &Handle) -> String {
+        context
+            .path
+            .lock()
+            .map(|p| p.clone())
+            .unwrap_or_default()
+    }
+
+    /// 让某个目录的列表缓存立即失效（内存 + 落盘两份都要清）。
+    /// 新建、改名、删除之后调用，否则资源管理器要等 300 秒刷新才看得到变化。
+    fn invalidate_dir(&self, path: &str) {
+        if let Ok(mut map) = self.meta.lock() {
+            map.remove(path);
+        }
+        self.store.forget(&self.cfg.id, path);
+    }
+
     fn parent_of(&self, path: &str) -> String {
         match path.rfind('/') {
             Some(i) => path[..i].to_string(),
