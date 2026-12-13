@@ -1,5 +1,5 @@
 ﻿!define PRODUCT_NAME "WebDavMount"
-!define PRODUCT_VERSION "0.1.0"
+!define PRODUCT_VERSION "0.1.1"
 ; 桌面与开始菜单里显示的名字（程序本体仍叫 WebDavMount.exe）
 !define SHORTCUT_NAME "WebDAV挂载盘"
 !define DEFAULT_INSTDIR "D:\Program Files\WebDavMount"
