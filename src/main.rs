@@ -166,6 +166,11 @@ const LANZOU_CODE: &str = "9527";
 /// 关于窗口里 GitHub 图标点开后的地址
 const GITHUB_REPO: &str = "https://github.com/niustark/webdavmount";
 
+/// GitHub 猫标位图：128×128 的裸 RGBA 数据，用 assets/github_icon_128.rgba 内嵌
+/// （不引图片解码库，离线构建也不需要额外依赖）
+const GITHUB_ICON_RGBA: &[u8] = include_bytes!("../assets/github_icon_128.rgba");
+const GITHUB_ICON_SIZE: u32 = 128;
+
 /// 把工作集还给系统。
 /// 浏览目录 / 播放视频时会临时分配大块缓冲，Windows 默认不会主动收回，
 /// 任务管理器里就会长期停在几百 MB；空闲时调一次即可明显回落，不影响后续使用。
@@ -311,6 +316,8 @@ struct App {
     show_update: bool,
     /// 关于窗口是否打开（托盘右键「关于」唤出）
     show_about: bool,
+    /// GitHub 猫标纹理，首次打开关于窗口时创建
+    github_icon: Option<egui::TextureHandle>,
     /// 每个挂载的空闲探活开关，卸载时置 true 让线程退出
     keepalive: HashMap<String, Arc<AtomicBool>>,
 }
@@ -340,6 +347,7 @@ impl App {
             auto_checked: false,
             show_update: false,
             show_about: false,
+            github_icon: None,
             keepalive: HashMap::new(),
         };
         let cache_dir = app.settings.cache_dir.clone();
@@ -1049,27 +1057,44 @@ impl App {
                     );
                     ui.add_space(14.0);
 
-                    // GitHub 图标：黑色圆角方块 + 白色字标，悬停变浅并显示地址，点一下打开仓库
+                    // GitHub 图标：用官方猫标位图（128px RGBA 内嵌），悬停显示仓库地址，点一下打开
+                    if self.github_icon.is_none() {
+                        let image = egui::ColorImage::from_rgba_unmultiplied(
+                            [GITHUB_ICON_SIZE as usize, GITHUB_ICON_SIZE as usize],
+                            GITHUB_ICON_RGBA,
+                        );
+                        self.github_icon = Some(ctx.load_texture(
+                            "github-mark",
+                            image,
+                            egui::TextureOptions::LINEAR,
+                        ));
+                    }
+                    let icon = self.github_icon.clone();
                     let (rect, response) =
-                        ui.allocate_exact_size(egui::vec2(124.0, 38.0), egui::Sense::click());
-                    let response = response.on_hover_text(GITHUB_REPO);
+                        ui.allocate_exact_size(egui::vec2(52.0, 52.0), egui::Sense::click());
+                    let response = response.on_hover_text(format!("打开 GitHub 仓库\n{}", GITHUB_REPO));
                     if response.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
-                    let fill = if response.hovered() {
-                        egui::Color32::from_rgb(64, 66, 71)
-                    } else {
-                        egui::Color32::from_rgb(24, 26, 29)
-                    };
-                    let painter = ui.painter();
-                    painter.rect_filled(rect, 8.0, fill);
-                    painter.text(
-                        rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "GitHub",
-                        egui::FontId::proportional(19.0),
-                        egui::Color32::WHITE,
-                    );
+                    if let Some(texture) = icon {
+                        // 悬停时淡淡垫一层圆角底色，看着像可以点的按钮
+                        if response.hovered() {
+                            ui.painter().rect_filled(
+                                rect.expand(5.0),
+                                10.0,
+                                egui::Color32::from_gray(238),
+                            );
+                        }
+                        ui.painter().image(
+                            texture.id(),
+                            rect,
+                            egui::Rect::from_min_max(
+                                egui::pos2(0.0, 0.0),
+                                egui::pos2(1.0, 1.0),
+                            ),
+                            egui::Color32::WHITE,
+                        );
+                    }
                     if response.clicked() {
                         let _ = update::open_url(GITHUB_REPO);
                     }
