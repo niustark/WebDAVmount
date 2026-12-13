@@ -1,0 +1,1172 @@
+#![windows_subsystem = "windows"]
+
+mod cache;
+mod config;
+mod cred;
+mod dav;
+mod fs;
+mod metastore;
+mod tray;
+mod update;
+
+use config::{
+    available_drives, load_config, load_settings, save_config, save_settings, GlobalSettings,
+    MountInstance,
+};
+use dav::{AuthMode, DavClient};
+use fs::{start_instance, stop_instance, Mounted};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// 主窗口标题：程序名后面直接跟版本号，单实例唤醒、托盘查找窗口都靠它定位
+pub fn main_window_title() -> String {
+    format!("WebDAV挂载盘--v{}", APP_VERSION)
+}
+
+#[cfg(windows)]
+const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "WebDavMount";
+/// 改名前的启动项名称，启用/关闭时顺手清掉，避免两份自启互相打架
+const RUN_VALUE_LEGACY: &str = "WebDavClient";
+
+/// 调用 reg.exe 写/删开机启动项，隐藏控制台窗口
+#[cfg(windows)]
+fn run_reg(args: &[&str]) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::process::Command::new("reg")
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()
+        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+#[cfg(windows)]
+fn autostart_enabled() -> bool {
+    run_reg(&["query", RUN_KEY, "/v", RUN_VALUE])
+        .map(|s| s.contains(RUN_VALUE))
+        .unwrap_or(false)
+        || run_reg(&["query", RUN_KEY, "/v", RUN_VALUE_LEGACY])
+            .map(|s| s.contains(RUN_VALUE_LEGACY))
+            .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn set_autostart(enable: bool) {
+    if enable {
+        let exe = std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        run_reg(&[
+            "add",
+            RUN_KEY,
+            "/v",
+            RUN_VALUE,
+            "/t",
+            "REG_SZ",
+            "/d",
+            &format!("\"{}\"", exe),
+            "/f",
+        ]);
+        // 老名字的启动项清掉
+        run_reg(&["delete", RUN_KEY, "/v", RUN_VALUE_LEGACY, "/f"]);
+    } else {
+        run_reg(&["delete", RUN_KEY, "/v", RUN_VALUE, "/f"]);
+        run_reg(&["delete", RUN_KEY, "/v", RUN_VALUE_LEGACY, "/f"]);
+    }
+}
+
+#[cfg(not(windows))]
+fn autostart_enabled() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+fn set_autostart(_enable: bool) {}
+
+fn human(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut i = 0;
+    while value >= 1024.0 && i < UNITS.len() - 1 {
+        value /= 1024.0;
+        i += 1;
+    }
+    format!("{:.1} {}", value, UNITS[i])
+}
+
+/// 空闲探活线程：正常时每 45 秒打一次 Depth:0 PROPFIND；
+/// 失败则每 10 秒重试，网络恢复后自动回到正常节奏。
+/// 探测不带缓存、不影响界面，stop 置 true 就退出。
+fn spawn_keepalive(dav: DavClient, stop: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        loop {
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
+            let ok = dav.probe();
+            let wait = if ok { 45u64 } else { 10u64 };
+            // 分段睡眠，卸载时能在 1 秒内退出
+            for _ in 0..wait {
+                if stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+    });
+}
+
+fn setup_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    for path in [r"C:\Windows\Fonts\simhei.ttf", r"C:\Windows\Fonts\msyh.ttc"] {
+        if let Ok(data) = std::fs::read(path) {
+            let name = if path.ends_with("simhei.ttf") {
+                "simhei"
+            } else {
+                "msyh"
+            };
+            fonts
+                .font_data
+                .insert(name.to_string(), egui::FontData::from_owned(data));
+            fonts
+                .families
+                .entry(egui::FontFamily::Proportional)
+                .or_default()
+                .push(name.to_string());
+            fonts
+                .families
+                .entry(egui::FontFamily::Monospace)
+                .or_default()
+                .push(name.to_string());
+        }
+    }
+    ctx.set_fonts(fonts);
+}
+
+fn app_icon() -> egui::IconData {
+    egui::IconData {
+        rgba: include_bytes!("../app.rgba").to_vec(),
+        width: 64,
+        height: 64,
+    }
+}
+
+/// 关于窗口里显示的版本号，直接取 Cargo.toml
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// 新版本下载页（蓝奏云）与提取码。提示条上直接把提取码写出来，省得用户再去翻文档
+const LANZOU_PAGE: &str = "https://niustark.lanzoue.com/b00b64994f";
+const LANZOU_CODE: &str = "9527";
+
+/// 把工作集还给系统。
+/// 浏览目录 / 播放视频时会临时分配大块缓冲，Windows 默认不会主动收回，
+/// 任务管理器里就会长期停在几百 MB；空闲时调一次即可明显回落，不影响后续使用。
+fn trim_memory() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> isize;
+        }
+        #[link(name = "psapi")]
+        extern "system" {
+            fn EmptyWorkingSet(process: isize) -> i32;
+        }
+        unsafe {
+            let _ = EmptyWorkingSet(GetCurrentProcess());
+        }
+    }
+}
+
+/// 开关配色，取图标里的蓝色
+const SWITCH_BLUE: egui::Color32 = egui::Color32::from_rgb(37, 99, 235);
+
+/// 仿 iOS 的滑动开关：整块可点，带滑动动画
+fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+    let size = egui::vec2(38.0, 20.0);
+    let (rect, mut resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let t = ui.ctx().animate_bool_responsive(resp.id, *on);
+    let bg = if *on {
+        SWITCH_BLUE
+    } else {
+        egui::Color32::from_rgb(198, 198, 198)
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, size.y * 0.5, bg);
+    let r = size.y * 0.5 - 2.5;
+    let x = egui::lerp((rect.left() + size.y * 0.5)..=(rect.right() - size.y * 0.5), t);
+    painter.circle_filled(egui::pos2(x, rect.center().y), r, egui::Color32::WHITE);
+    resp
+}
+
+/// 一行「文字 …… 开关 开/关」，开关统一贴右
+fn toggle_row(ui: &mut egui::Ui, text: &str, on: &mut bool) -> bool {
+    // 菜单弹层默认是纵向布局，这里自己开一行，保证「文字 开关 开/关」在一行
+    // 文字列固定宽度，短的那行补空格，两行开关才能对齐
+    const LABEL_W: f32 = 104.0;
+    const GAP: f32 = 6.0;
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let left = ui.cursor().min.x;
+        ui.label(text);
+        let switch_x = (left + LABEL_W).max(ui.cursor().min.x + GAP);
+        if switch_x > ui.cursor().min.x {
+            ui.add_space(switch_x - ui.cursor().min.x);
+        }
+        changed = toggle(ui, on).changed();
+        ui.add_space(8.0);
+        ui.label(if *on { "开" } else { "关" });
+    });
+    changed
+}
+
+/// 菜单按钮用的三横杆图标，运行时画进一张 28×28 的纹理
+fn hamburger_texture(ctx: &egui::Context) -> egui::TextureHandle {
+    let w = 28usize;
+    let h = 28usize;
+    let mut pixels = vec![egui::Color32::TRANSPARENT; w * h];
+    // 三条横杆跟按钮文字同一个灰，不再用彩色
+    let gray = egui::Color32::from_rgb(120, 120, 125);
+    let bars = [gray; 3];
+    let bar_w = 22usize;
+    let bar_h = 5usize;
+    let gap = 3usize;
+    let total_h = bar_h * 3 + gap * 2;
+    let x0 = (w - bar_w) / 2;
+    let y0 = (h - total_h) / 2;
+    for (i, color) in bars.iter().enumerate() {
+        let top = y0 + i * (bar_h + gap);
+        for y in top..top + bar_h {
+            for x in x0..x0 + bar_w {
+                pixels[y * w + x] = *color;
+            }
+        }
+    }
+    let image = egui::ColorImage {
+        size: [w, h],
+        pixels,
+    };
+    ctx.load_texture("hamburger", image, egui::TextureOptions::LINEAR)
+}
+
+/// 失败提示统一用这个红色
+const RED: egui::Color32 = egui::Color32::from_rgb(220, 38, 38);
+
+/// 更新检查的四种状态，检查在工作线程里跑，结果回写到这里
+#[derive(Clone, Debug)]
+enum UpdateState {
+    Idle,
+    Checking,
+    UpToDate,
+    Available(update::UpdateInfo),
+    Failed(String),
+}
+
+struct App {
+    instances: Vec<MountInstance>,
+    running: HashMap<String, Mounted>,
+    /// 设置窗里的校验提示，几秒后自动消失
+    editor_error: Option<(String, Instant)>,
+    /// 每个挂载条目自己的失败提示，显示在卡片里，几秒后自动消失
+    card_errors: HashMap<String, (String, Instant)>,
+    editing: Option<MountInstance>,
+    show_editor: bool,
+    /// 「挂载盘设置」窗口打开时是否已记过位置日志
+    editor_logged: bool,
+    new_item: bool,
+
+    settings: GlobalSettings,
+    /// 开机启动（对应注册表 Run 项）
+    autostart: bool,
+    /// 启动后是否已经居中过窗口（前几帧可能还拿不到显示器尺寸）
+    centered: bool,
+    /// 上次回收工作集的时间
+    last_trim: Instant,
+    /// 菜单按钮的三横杆图标纹理
+    hamburger: Option<egui::TextureHandle>,
+    /// 工具栏菜单弹层是否展开
+    menu_open: bool,
+    /// 启动帧计数：用来在窗口真正建好后再按设置决定是否隐藏
+    startup_frames: u32,
+    /// 进程启动时刻：更新检查按「启动 10 秒后」触发，跟帧率无关
+    started_at: Instant,
+    /// 更新检查状态（工作线程写入，界面读取）
+    update_shared: Arc<Mutex<UpdateState>>,
+    /// 是否已经做过启动时的那次自动检查
+    auto_checked: bool,
+    /// 更新窗口是否打开
+    show_update: bool,
+    /// 每个挂载的空闲探活开关，卸载时置 true 让线程退出
+    keepalive: HashMap<String, Arc<AtomicBool>>,
+}
+
+impl App {
+    fn new() -> Self {
+        let instances = load_config();
+        let mut app = Self {
+            instances,
+            running: HashMap::new(),
+            editor_error: None,
+            card_errors: HashMap::new(),
+            editing: None,
+            show_editor: false,
+            editor_logged: false,
+            new_item: false,
+
+            settings: load_settings(),
+            autostart: autostart_enabled(),
+            centered: false,
+            last_trim: Instant::now(),
+            hamburger: None,
+            menu_open: false,
+            startup_frames: 0,
+            started_at: Instant::now(),
+            update_shared: Arc::new(Mutex::new(UpdateState::Idle)),
+            auto_checked: false,
+            show_update: false,
+            keepalive: HashMap::new(),
+        };
+        let cache_dir = app.settings.cache_dir.clone();
+        for inst in &mut app.instances {
+            inst.cache_dir = cache_dir.clone();
+        }
+        // 要恢复的挂载 = 勾了「启动时自动挂载」的 + 上次退出时还挂着的（需开着恢复开关）
+        let restore_ids = if app.settings.restore_mounts {
+            app.settings.last_mounted.clone()
+        } else {
+            Vec::new()
+        };
+        let todo: Vec<MountInstance> = app
+            .instances
+            .iter()
+            .filter(|i| i.auto_mount || restore_ids.iter().any(|x| x == &i.id))
+            .cloned()
+            .collect();
+        for inst in todo {
+            app.mount(&inst);
+        }
+        app.sync_last_mounted();
+        app
+    }
+
+    /// 记录当前挂载集合，退出/重启后据此恢复
+    fn sync_last_mounted(&mut self) {
+        let mut ids: Vec<String> = self.running.keys().cloned().collect();
+        ids.sort();
+        let mut old = self.settings.last_mounted.clone();
+        old.sort();
+        if ids != old {
+            self.settings.last_mounted = ids;
+            save_settings(&self.settings);
+        }
+    }
+
+    fn mount(&mut self, inst: &MountInstance) {
+        if self.running.contains_key(&inst.id) {
+            return;
+        }
+        // 挂载前统一套用全局缓存设置，保证改完立刻生效
+        let mut inst = inst.clone();
+        inst.cache_dir = self.settings.cache_dir.clone();
+        match start_instance(&inst) {
+            Ok(mounted) => {
+                self.card_errors.remove(&inst.id);
+                // 空闲探活：45 秒一次 Depth:0 PROPFIND，断网后短间隔重试，
+                // 网络恢复即自动续上，不需要用户手动重挂
+                let stop = Arc::new(AtomicBool::new(false));
+                spawn_keepalive(mounted.dav.clone(), stop.clone());
+                self.keepalive.insert(inst.id.clone(), stop);
+                self.running.insert(inst.id.clone(), mounted);
+            }
+            Err(e) => {
+                self.card_errors
+                    .insert(inst.id.clone(), (format!("挂载失败: {}", e), Instant::now()));
+            }
+        }
+    }
+
+    fn unmount(&mut self, id: &str) {
+        if let Some(flag) = self.keepalive.remove(id) {
+            flag.store(true, Ordering::SeqCst);
+        }
+        if let Some(mut mounted) = self.running.remove(id) {
+            stop_instance(&mut mounted);
+        }
+    }
+
+    fn instance(&self, id: &str) -> Option<&MountInstance> {
+        self.instances.iter().find(|x| x.id == id)
+    }
+
+    /// 自动选择盘符时预览会用哪个盘符，方便确认
+    fn auto_drive_preview(&self) -> Option<char> {
+        available_drives().first().copied()
+    }
+
+
+    /// 清掉过期的临时提示，并请求重绘让它们按时消失
+    fn tick_messages(&mut self, ctx: &egui::Context) {
+        const TTL: Duration = Duration::from_secs(4);
+        let mut alive = false;
+        if let Some((_, at)) = &self.editor_error {
+            if at.elapsed() > TTL {
+                self.editor_error = None;
+            } else {
+                alive = true;
+            }
+        }
+        self.card_errors
+            .retain(|_, (_, at)| at.elapsed() <= TTL);
+        if !self.card_errors.is_empty() {
+            alive = true;
+        }
+        if alive {
+            ctx.request_repaint_after(Duration::from_millis(300));
+        }
+    }
+
+    fn editor_ui(&mut self, ctx: &egui::Context) {
+        if !self.show_editor {
+            return;
+        }
+        let Some(edit) = self.editing.as_mut() else {
+            return;
+        };
+        let mut save = false;
+        let mut cancel = false;
+        let mut drives = available_drives();
+        if !drives.contains(&edit.drive_letter) {
+            drives.push(edit.drive_letter);
+            drives.sort_unstable();
+        }
+
+        // 固定摆在主窗口正中：用 anchor 每帧锚到画面中心，
+        // 不依赖 egui 记忆里的旧位置（eframe 带持久化时旧位置会被写盘读回来，
+        // 所以 default_pos 上次没生效）。anchor 只算坐标，不做任何重绘重试。
+        let screen = ctx.screen_rect();
+        let mut win = egui::Window::new("挂载盘设置")
+            .collapsible(false)
+            .resizable(false);
+        if screen.width() > 200.0 && screen.height() > 150.0 {
+            win = win.anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO);
+        }
+        let shown = win.show(ctx, |ui| {
+                // 内容列宽：URL 框、账号密码行、盘符下拉框统一用它，保证左右对齐
+                let field_w = 360.0;
+                // 统一控件高度：下拉框按 interact_size.y 撑高
+                ui.spacing_mut().interact_size.y = 26.0;
+                ui.set_min_width(field_w + 40.0);
+                let spacing = ui.spacing().item_spacing.x;
+                // 量出「账号」「密码」标签的宽度，后面几行都按这套尺寸排版，
+                // 使盘符下拉、URL 输入框与账号/密码输入框左右两端完全对齐
+                let label_w = |ui: &egui::Ui, text: &str| {
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    ui.painter()
+                        .layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE)
+                        .size()
+                        .x
+                };
+                let l1 = label_w(ui, "账号");
+                let l2 = label_w(ui, "密码");
+                let input_w = ((field_w - l1 - l2 - spacing * 3.0) / 2.0).max(70.0);
+                // 账号输入框的左缩进 = 账号标签宽 + 一个间距
+                let indent = l1 + spacing;
+                // 单列输入框宽度：从账号输入框左端一直铺到密码输入框右端。
+                // 公式里算上「密码」标签前后的两个间距，URL 框右边缘才能和密码框右边缘
+                // 落在同一条竖线上（之前少算一个间距，右边缘差 8px）
+                let col_w = input_w * 2.0 + spacing * 2.0 + l2;
+                let row_h = 26.0;
+                // 名称输入框的实际矩形，盘符下拉要跟它等宽、左端对齐
+                let mut name_rect = egui::Rect::NOTHING;
+                ui.horizontal(|ui| {
+                    ui.label("名称");
+                    let name_edit = ui.add(
+                        egui::TextEdit::singleline(&mut edit.name)
+                            .desired_width(190.0)
+                            .margin(egui::Margin::symmetric(6.0, 6.0)),
+                    );
+                    name_rect = name_edit.rect;
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.checkbox(&mut edit.auto_mount, "程序启动时自动挂载");
+                    });
+                });
+                ui.add_space(6.0);
+
+                ui.horizontal(|ui| {
+                    ui.label("盘符");
+                    // 下拉框跟上一行的「名称」输入框等宽、左端对齐
+                    let has_name = name_rect.width() > 1.0;
+                    let gap = if has_name {
+                        (name_rect.min.x - ui.cursor().min.x).max(4.0)
+                    } else {
+                        (indent - label_w(ui, "盘符")).max(4.0)
+                    };
+                    let combo_w = if has_name { name_rect.width() } else { col_w };
+                    ui.add_space(gap);
+                    egui::ComboBox::from_id_salt("drive")
+                        .selected_text(if edit.auto_drive {
+                            "自动选择".to_string()
+                        } else {
+                            format!("{}:", edit.drive_letter)
+                        })
+                        .width(combo_w)
+                        .show_ui(ui, |ui| {
+                            if ui.selectable_label(edit.auto_drive, "自动选择").clicked() {
+                                edit.auto_drive = true;
+                            }
+                            for c in drives {
+                                if ui
+                                    .selectable_label(
+                                        !edit.auto_drive && edit.drive_letter == c,
+                                        format!("{}:", c),
+                                    )
+                                    .clicked()
+                                {
+                                    edit.auto_drive = false;
+                                    edit.drive_letter = c;
+                                }
+                            }
+                        });
+                });
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                ui.horizontal(|ui| {
+                    ui.label("WebDAV 服务器地址");
+                    // 证书开关收进这一行的右侧（原来独占一行，太占高度）。
+                    // 提示要挂在每个控件自己身上：挂在整行上会被子控件挡住，
+                    // egui 只把 hover 给最上层那个 widget
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        const TIP: &str = "给自签名 / 不受信任证书的服务器放行，例如群晖 5006 的自签 HTTPS。\n\
+                                            只对这一个挂载生效，提交后需要重新挂载才会用上。\n\
+                                            打开后不再校验证书，公网盘不要开。";
+                        ui.label(if edit.allow_bad_cert { "开" } else { "关" })
+                            .on_hover_text(TIP);
+                        toggle(ui, &mut edit.allow_bad_cert).on_hover_text(TIP);
+                        ui.label("允许不受信任的证书").on_hover_text(TIP);
+                    });
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(indent);
+                    ui.add_sized(
+                        [col_w, row_h],
+                        egui::TextEdit::singleline(&mut edit.webdav_url)
+                            .margin(egui::Margin::symmetric(6.0, 4.0)),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    // 这一行的总宽度与上面两行一致：账号输入框左端、密码输入框右端各为边界
+                    ui.label("账号");
+                    ui.add_sized(
+                        [input_w, row_h],
+                        egui::TextEdit::singleline(&mut edit.user)
+                            .margin(egui::Margin::symmetric(6.0, 4.0)),
+                    );
+                    ui.label("密码");
+                    ui.add_sized(
+                        [input_w, row_h],
+                        egui::TextEdit::singleline(&mut edit.password)
+                            .password(true)
+                            .margin(egui::Margin::symmetric(6.0, 4.0)),
+                    );
+                });
+                ui.add_space(10.0);
+
+                // 校验提示放在本窗口里，几秒后自动消失
+                if let Some((msg, _)) = &self.editor_error {
+                    ui.label(egui::RichText::new(msg).color(RED));
+                    ui.add_space(6.0);
+                }
+
+                // 两个按钮加大并靠右并排，间距收紧
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let btn = egui::vec2(94.0, 32.0);
+                        if ui.add_sized(btn, egui::Button::new("提交")).clicked() {
+                            save = true;
+                        }
+                        if ui.add_sized(btn, egui::Button::new("取消")).clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            });
+
+        // 打开这一刻记一条位置日志，方便核对是否真的居中（每次打开只记一条）
+        if let Some(r) = shown {
+            if !self.editor_logged {
+                self.editor_logged = true;
+                let rect = r.response.rect;
+                tray::log(&format!(
+                    "设置窗 x={:.0} y={:.0} w={:.0} h={:.0}｜主窗 w={:.0} h={:.0} 中心={:.0},{:.0}",
+                    rect.min.x,
+                    rect.min.y,
+                    rect.width(),
+                    rect.height(),
+                    screen.width(),
+                    screen.height(),
+                    rect.center().x,
+                    rect.center().y
+                ));
+            }
+        }
+
+        if cancel {
+            self.show_editor = false;
+            self.editing = None;
+        }
+        if save {
+            let mut item = self.editing.take().unwrap();
+            item.normalize();
+            item.cache_dir = self.settings.cache_dir.clone();
+            if item.webdav_url.trim().is_empty() {
+                self.editor_error = Some(("服务器地址不能为空".to_string(), Instant::now()));
+                self.editing = Some(item);
+            } else if self.instances.iter().any(|x| {
+                x.id != item.id
+                    && !x.auto_drive
+                    && !item.auto_drive
+                    && x.drive_letter == item.drive_letter
+            }) {
+                self.editor_error = Some(("该盘符已被其他挂载占用".to_string(), Instant::now()));
+                self.editing = Some(item);
+            } else {
+                if self.new_item {
+                    self.instances.insert(0, item);
+                } else if let Some(pos) = self.instances.iter().position(|x| x.id == item.id) {
+                    self.instances[pos] = item;
+                }
+                save_config(&self.instances);
+                self.editor_error = None;
+                self.show_editor = false;
+            }
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // 首次显示时把窗口摆到桌面正中；刚启动那一两帧还拿不到显示器尺寸。
+        // 注意：窗口按设置「启动后隐藏」时 egui 永远拿不到显示器尺寸，
+        // 所以试到第 20 帧就放弃，不能一直 request_repaint（否则界面线程空转 100% CPU）。
+        if !self.centered {
+            if let Some(cmd) = egui::ViewportCommand::center_on_screen(ctx) {
+                ctx.send_viewport_cmd(cmd);
+                self.centered = true;
+            } else if self.startup_frames > 20 {
+                self.centered = true;
+            } else {
+                ctx.request_repaint();
+            }
+        }
+
+        // 按设置决定启动后是否只留在托盘里。等窗口真正建好再隐藏，避免首帧指令被丢掉
+        self.startup_frames = self.startup_frames.saturating_add(1);
+        if self.startup_frames == 3 && self.settings.start_hidden && tray::icon_ok() {
+            tray::log("按设置启动后隐藏窗口");
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+
+        // 点窗口的 × 只是收进托盘，程序继续在后台挂载；
+        // 只有托盘菜单里的「退出」才真正结束进程。
+        if tray::quit_requested() {
+            tray::log("收到退出请求，关闭进程");
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if ctx.input(|i| i.viewport().close_requested()) {
+            if tray::icon_ok() {
+                tray::log("点 × 收进托盘");
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                // egui 的隐藏命令偶尔不生效（窗口还在原地），再用 Win32 兜一层
+                tray::hide_main_window();
+            } else {
+                // 托盘图标没建起来时不让窗口消失，否则就再也点不回来了
+                tray::log("点 × 但托盘图标不可用，直接退出");
+            }
+        }
+
+        // 主窗口里点右键 = 直接退出程序（关表单时不触发，避免正在填的配置被误清）
+        if !self.show_editor {
+            let right_clicked = ctx.input(|i| i.pointer.secondary_clicked());
+            if right_clicked {
+                let inside = ctx
+                    .input(|i| i.pointer.interact_pos())
+                    .map_or(false, |p| ctx.screen_rect().contains(p));
+                if inside {
+                    tray::log("主窗口点右键，直接退出");
+                    tray::request_quit();
+                }
+            }
+        }
+
+        // 启动约 10 秒后查一次新版本：只查一次，失败静默，不写任何文件
+        if !self.auto_checked && self.started_at.elapsed() >= Duration::from_secs(10) {
+            self.auto_checked = true;
+            if self.settings.auto_check_update && !self.settings.update_manifest_url.trim().is_empty() {
+                let manifest = self.settings.update_manifest_url.clone();
+                let page = if self.settings.update_page_url.trim().is_empty() {
+                    LANZOU_PAGE.to_string()
+                } else {
+                    self.settings.update_page_url.clone()
+                };
+                let shared = self.update_shared.clone();
+                let repaint_ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    if let Ok(mut state) = shared.lock() {
+                        *state = UpdateState::Checking;
+                    }
+                    // 主源连不上时自动换镜像，避免国内网络下永远查不到新版本
+                    let candidates = [manifest.as_str(), update::MANIFEST_MIRROR];
+                    let result = update::check_any(&candidates, &page);
+                    if let Ok(mut state) = shared.lock() {
+                        *state = match result {
+                            Ok(Some(info)) => UpdateState::Available(info),
+                            Ok(None) => UpdateState::UpToDate,
+                            Err(_) => UpdateState::Idle,
+                        };
+                    }
+                    repaint_ctx.request_repaint();
+                });
+            }
+        }
+
+        let mut actions: Vec<(String, &'static str)> = Vec::new();
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            // 第一行：新增挂载 + 缓存路径 + 更改 + 缓存大小
+            ui.horizontal(|ui| {
+                if ui
+                    .add_sized(
+                        [96.0, 30.0],
+                        egui::Button::new(egui::RichText::new("新增挂载").size(16.0)),
+                    )
+                    .clicked()
+                {
+                    actions.push((String::new(), "new"));
+                }
+                ui.add_space(4.0);
+                ui.label("缓存路径");
+                ui.add_sized(
+                    [280.0, 24.0],
+                    egui::TextEdit::singleline(&mut self.settings.cache_dir)
+                        .margin(egui::Margin::symmetric(5.0, 4.0)),
+                );
+                if ui
+                    .add_sized(
+                        [56.0, 30.0],
+                        egui::Button::new(egui::RichText::new("更改").size(16.0)),
+                    )
+                    .clicked()
+                {
+                    let mut dialog = rfd::FileDialog::new();
+                    if Path::new(&self.settings.cache_dir).is_dir() {
+                        dialog = dialog.set_directory(&self.settings.cache_dir);
+                    }
+                    if let Some(dir) = dialog.pick_folder() {
+                        self.settings.cache_dir = dir.to_string_lossy().into_owned();
+                    }
+                }
+                ui.add_space(4.0);
+
+                // 最右边放个三横杆菜单按钮，两个开关收进菜单里
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.hamburger.is_none() {
+                        self.hamburger = Some(hamburger_texture(ui.ctx()));
+                    }
+                    let icon = self.hamburger.as_ref().unwrap().clone();
+                    let button = egui::Button::image(
+                        egui::Image::new((icon.id(), egui::vec2(22.0, 22.0))),
+                    )
+                    .frame(true)
+                    .rounding(5.0)
+                    .min_size(egui::vec2(30.0, 30.0));
+                    let resp = ui.add(button);
+                    if resp.clicked() {
+                        self.menu_open = !self.menu_open;
+                    }
+                    if self.menu_open {
+                        // 自己摆位置：弹层右边缘跟按钮右边缘对齐
+                        const MENU_W: f32 = 172.0;
+                        let pos = egui::pos2(
+                            resp.rect.right() - MENU_W,
+                            resp.rect.bottom() + 4.0,
+                        );
+                        let area = egui::Area::new(egui::Id::new("toolbar_menu"))
+                            .order(egui::Order::Foreground)
+                            .fixed_pos(pos)
+                            .show(ui.ctx(), |ui| {
+                                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                                    ui.set_width(MENU_W);
+                                    if toggle_row(ui, "开机启动", &mut self.autostart) {
+                                        set_autostart(self.autostart);
+                                        self.autostart = autostart_enabled();
+                                    }
+                                    ui.add_space(4.0);
+                                    if toggle_row(
+                                        ui,
+                                        "启动后隐藏窗口",
+                                        &mut self.settings.start_hidden,
+                                    ) {
+                                        save_settings(&self.settings);
+                                    }
+                                });
+                            });
+                        // 点别处或按 Esc 收起
+                        let menu_rect = area.response.rect;
+                        let ctx = ui.ctx().clone();
+                        let clicked_out = ctx.input(|i| i.pointer.any_click())
+                            && ctx.input(|i| i.pointer.interact_pos()).map_or(false, |p| {
+                                !menu_rect.contains(p) && !resp.rect.contains(p)
+                            });
+                        if clicked_out || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            self.menu_open = false;
+                        }
+                    }
+                });
+            });
+
+            ui.add_space(8.0);
+
+            // 有新版本时在最上面挂一条提示：点它直接打开下载页，提取码直接写在提示里
+            let available = match self.update_shared.lock() {
+                Ok(state) => match &*state {
+                    UpdateState::Available(info) => Some(info.clone()),
+                    _ => None,
+                },
+                Err(_) => None,
+            };
+            if let Some(info) = available {
+                let text = format!(
+                    "发现新版本 v{} · 点击下载（蓝奏云提取码 {}）",
+                    info.version, LANZOU_CODE
+                );
+                egui::Frame::none()
+                    .fill(egui::Color32::from_rgb(255, 236, 236))
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(240, 170, 170)))
+                    .rounding(5.0)
+                    .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+                    .show(ui, |ui| {
+                        let resp = ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(text)
+                                    .size(15.0)
+                                    .color(egui::Color32::from_rgb(178, 34, 34)),
+                            )
+                            .sense(egui::Sense::click()),
+                        );
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        let resp = if info.notes.trim().is_empty() {
+                            resp
+                        } else {
+                            resp.on_hover_text(&info.notes)
+                        };
+                        if resp.clicked() {
+                            let _ = update::open_url(&info.url);
+                        }
+                    });
+                ui.add_space(6.0);
+            }
+
+            ui.separator();
+            ui.add_space(8.0);
+
+            // 全局状态行已去掉，失败提示只在对应卡片 / 设置窗里短暂出现
+            self.tick_messages(ctx);
+
+            // 挂载条目多了以后用滚动条，避免撑出窗口
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+            if self.instances.is_empty() {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(60.0);
+                    ui.label("还没有挂载配置，点击下方「新增挂载」开始");
+                });
+            }
+
+            for inst in self.instances.clone() {
+                let running = self.running.get(&inst.id);
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.strong(&inst.name);
+                        if running.is_some() {
+                            ui.label(egui::RichText::new("已挂载").color(egui::Color32::from_rgb(22, 163, 74)));
+                        } else {
+                            ui.label(egui::RichText::new("未挂载").color(egui::Color32::GRAY));
+                        }
+                        ui.add_space(10.0);
+                        // 盘符跟在挂载状态后面，一眼看到挂的是哪个盘
+                        if let Some(mounted) = running {
+                            ui.label(format!("本地盘符: {}:", mounted.drive));
+                        } else {
+                            // 自动选择时直接显示会拿到哪个盘符，避免只写「自动选择」看不出结果
+                            let preview = self.auto_drive_preview();
+                            ui.label(format!(
+                                "本地盘符: {}",
+                                if inst.auto_drive {
+                                    match preview {
+                                        Some(c) => format!("自动选择（{}:）", c),
+                                        None => "自动选择（无可用盘符）".to_string(),
+                                    }
+                                } else {
+                                    format!("{}:", inst.drive_letter)
+                                }
+                            ));
+                        }
+                    });
+
+                    // 服务器地址
+                    ui.label(&inst.webdav_url);
+
+                    // 这个条目自己的失败提示，几秒后自动消失
+                    if let Some((msg, _)) = self.card_errors.get(&inst.id) {
+                        ui.label(egui::RichText::new(msg).color(RED));
+                    }
+
+                    ui.horizontal(|ui| {
+                        if running.is_some() {
+                            if ui.button("打开").clicked() {
+                                actions.push((inst.id.clone(), "open"));
+                            }
+                            if ui.button("卸载").clicked() {
+                                actions.push((inst.id.clone(), "unmount"));
+                            }
+                        } else if ui.button("挂载").clicked() {
+                            actions.push((inst.id.clone(), "mount"));
+                        }
+                        if ui.button("编辑").clicked() {
+                            actions.push((inst.id.clone(), "edit"));
+                        }
+                        if ui.button("删除").clicked() {
+                            actions.push((inst.id.clone(), "delete"));
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+            }
+                });
+        });
+
+        for (id, op) in actions {
+            match op {
+                "mount" => {
+                    if let Some(inst) = self.instance(&id).cloned() {
+                        self.mount(&inst);
+                    }
+                }
+                "unmount" => self.unmount(&id),
+                "open" => {
+                    if let Some(mounted) = self.running.get(&id) {
+                        let _ = std::process::Command::new("explorer.exe")
+                            .arg(format!("{}:\\", mounted.drive))
+                            .spawn();
+                    }
+                }
+                "edit" => {
+                    self.editing = self.instance(&id).cloned();
+                    self.new_item = false;
+                    self.show_editor = true;
+                    self.editor_logged = false;
+                    self.editor_error = None;
+                }
+                "delete" => {
+                    self.unmount(&id);
+                    self.instances.retain(|x| x.id != id);
+                    save_config(&self.instances);
+                }
+                "new" => {
+                    self.editing = Some(MountInstance::default());
+                    self.new_item = true;
+                    self.show_editor = true;
+                    self.editor_logged = false;
+                    self.editor_error = None;
+                }
+                _ => {}
+            }
+        }
+
+        // 每两分钟把闲置的内存还给系统，避免任务管理器里长期显示几百 MB
+        if self.last_trim.elapsed() > Duration::from_secs(120) {
+            trim_memory();
+            self.last_trim = Instant::now();
+        }
+
+        self.editor_ui(ctx);
+
+        // 托盘菜单在另一个线程里，主循环空闲时也要定期醒来看标记
+        ctx.request_repaint_after(Duration::from_millis(500));
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        for inst in &mut self.instances {
+            inst.cache_dir = self.settings.cache_dir.clone();
+        }
+        save_config(&self.instances);
+        save_settings(&self.settings);
+        let ids: Vec<String> = self.running.keys().cloned().collect();
+        for id in ids {
+            self.unmount(&id);
+        }
+    }
+}
+
+/// 从注册表读取 WinFsp 安装目录，优先加载系统安装的 DLL。
+/// WinFsp 2.x 使用 SxS 设备名，必须从安装目录加载 DLL 才能正确拼接设备路径；
+/// 直接加载 exe 旁的副本会导致 FspFileSystemCreate 返回 STATUS_BAD_NETWORK_PATH。
+#[cfg(windows)]
+fn preload_system_winfsp() {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        #[link_name = "LoadLibraryW"]
+        fn load_library(name: *const u16) -> isize;
+    }
+    #[link(name = "advapi32")]
+    extern "system" {
+        #[link_name = "RegGetValueW"]
+        fn reg_get_value(
+            key: isize,
+            subkey: *const u16,
+            value: *const u16,
+            flags: u32,
+            data_type: *mut u32,
+            data: *mut u8,
+            size: *mut u32,
+        ) -> i32;
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(Some(0)).collect()
+    }
+
+    let subkey = wide("SOFTWARE\\WOW6432Node\\WinFsp");
+    let value = wide("InstallDir");
+    let mut buf = [0u16; 512];
+    let mut size = (buf.len() * 2) as u32;
+    // HKEY_LOCAL_MACHINE = 0x80000002, RRF_RT_REG_SZ = 2
+    let ok = unsafe {
+        reg_get_value(
+            0x80000002isize,
+            subkey.as_ptr(),
+            value.as_ptr(),
+            2,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr() as *mut u8,
+            &mut size,
+        )
+    };
+    if ok != 0 {
+        return;
+    }
+    let len = (size as usize) / 2;
+    if len == 0 || len >= buf.len() {
+        return;
+    }
+    let dir = OsString::from_wide(&buf[..len - 1]);
+    let path = std::path::PathBuf::from(dir)
+        .join("bin")
+        .join("winfsp-x64.dll");
+    let mut dll: Vec<u16> = path
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    unsafe {
+        load_library(dll.as_mut_ptr());
+    }
+}
+
+/// 单实例运行：用命名互斥体判断，已有实例时把它的窗口提到前台并退出本进程
+#[cfg(windows)]
+fn ensure_single_instance() -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        #[link_name = "CreateMutexW"]
+        fn create_mutex(
+            attrs: *const core::ffi::c_void,
+            initial_owner: i32,
+            name: *const u16,
+        ) -> isize;
+        #[link_name = "GetLastError"]
+        fn get_last_error() -> u32;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        #[link_name = "FindWindowW"]
+        fn find_window(class_name: *const u16, window_name: *const u16) -> isize;
+        #[link_name = "ShowWindow"]
+        fn show_window(hwnd: isize, cmd: i32) -> i32;
+        #[link_name = "SetForegroundWindow"]
+        fn set_foreground_window(hwnd: isize) -> i32;
+    }
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+    const SW_SHOW: i32 = 5;
+
+    let name: Vec<u16> = "Global\\WebDavMountSingleInstance"
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    let handle = unsafe { create_mutex(std::ptr::null(), 0, name.as_ptr()) };
+    if handle == 0 {
+        return true; // 创建失败时不阻止启动
+    }
+    if unsafe { get_last_error() } == ERROR_ALREADY_EXISTS {
+        // 唤醒已经运行的实例
+        let title: Vec<u16> = main_window_title().encode_utf16().chain(Some(0)).collect();
+        let hwnd = unsafe { find_window(std::ptr::null(), title.as_ptr()) };
+        if hwnd != 0 {
+            unsafe {
+                show_window(hwnd, SW_SHOW);
+                set_foreground_window(hwnd);
+            }
+        }
+        return false;
+    }
+    // handle 故意不关闭：随进程退出由系统回收，保证互斥体在运行期间一直有效
+    true
+}
+
+fn main() -> eframe::Result<()> {
+    #[cfg(windows)]
+    if !ensure_single_instance() {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    preload_system_winfsp();
+    // 托盘图标：左键切换主窗口，右键菜单退出
+    #[cfg(windows)]
+    tray::spawn();
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([600.0, 400.0])
+            .with_resizable(false)
+            .with_icon(app_icon()),
+        ..Default::default()
+    };
+    eframe::run_native(
+        &main_window_title(),
+        options,
+        Box::new(|cc| {
+            setup_fonts(&cc.egui_ctx);
+            Ok(Box::new(App::new()))
+        }),
+    )
+}

@@ -1,0 +1,24 @@
+# 编译产物
+/target/
+
+# 安装包与运行时（通过 GitHub Releases 发布，不入库）
+/setup/*.exe
+/setup/*.msi
+/setup/*.dll
+
+# 编译日志
+/build.err
+/build.log
+
+# 本地运行产生的配置、密钥与缓存（绝不能入库）
+/config.json
+/settings.json
+/secrets.bin
+/Cache/
+*.log
+
+# 开发过程中的探测 / 打包脚本（含本机路径，不入库）
+*.ps1
+*.py
+*.bat
+*.cmd

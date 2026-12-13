@@ -1,0 +1,824 @@
+use crate::config::MountInstance;
+use quick_xml::events::Event;
+use quick_xml::Reader;
+use reqwest::blocking::{Client, Response};
+use reqwest::{Identity, Method, StatusCode};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use url::Url;
+
+#[derive(Debug, Clone)]
+pub struct DavEntry {
+    pub path: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+    /// 远端 getlastmodified，转成 Unix 秒；服务端没给就是 None
+    pub modified: Option<u64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AuthMode {
+    Basic,
+    Digest,
+    Bearer,
+    Cert,
+}
+
+impl AuthMode {
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "digest" => AuthMode::Digest,
+            "bearer" => AuthMode::Bearer,
+            "cert" | "certificate" | "tls" => AuthMode::Cert,
+            _ => AuthMode::Basic,
+        }
+    }
+
+    pub fn key(&self) -> &'static str {
+        match self {
+            AuthMode::Basic => "basic",
+            AuthMode::Digest => "digest",
+            AuthMode::Bearer => "bearer",
+            AuthMode::Cert => "cert",
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            AuthMode::Basic => "Basic（账号密码）",
+            AuthMode::Digest => "Digest（摘要认证）",
+            AuthMode::Bearer => "Bearer（令牌）",
+            AuthMode::Cert => "客户端证书",
+        }
+    }
+
+    pub const ALL: [AuthMode; 4] = [
+        AuthMode::Basic,
+        AuthMode::Digest,
+        AuthMode::Bearer,
+        AuthMode::Cert,
+    ];
+}
+
+/// 一次挂载需要的全部连接参数
+pub struct DavOptions {
+    pub url: String,
+    pub mode: AuthMode,
+    pub user: String,
+    pub password: String,
+    pub token: String,
+    pub cert_path: String,
+    pub cert_password: String,
+    /// 允许自签名 / 不受信任的 HTTPS 证书
+    pub allow_bad_cert: bool,
+}
+
+impl DavOptions {
+    pub fn from_config(cfg: &MountInstance) -> Self {
+        Self {
+            url: cfg.webdav_url.clone(),
+            mode: AuthMode::parse(&cfg.auth),
+            user: cfg.user.clone(),
+            password: cfg.password.clone(),
+            token: cfg.token.clone(),
+            cert_path: cfg.cert_path.clone(),
+            cert_password: cfg.cert_password.clone(),
+            allow_bad_cert: cfg.allow_bad_cert,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Challenge {
+    realm: String,
+    nonce: String,
+    qop: Option<String>,
+    opaque: Option<String>,
+    algorithm: String,
+}
+
+struct Inner {
+    base: Url,
+    mode: AuthMode,
+    user: String,
+    password: String,
+    token: String,
+    cert_path: String,
+    cert_password: String,
+    /// 证书放行开关：断线重连重建客户端时要一并带上
+    allow_bad_cert: bool,
+    /// 局域网地址（不走系统代理），重建客户端时同样要带上
+    lan: bool,
+    client: Mutex<Client>,
+    challenge: Mutex<Option<Challenge>>,
+    nc: AtomicU64,
+}
+
+#[derive(Clone)]
+pub struct DavClient {
+    inner: Arc<Inner>,
+}
+
+/// 传输层重试次数：断网后第一次失败会换一个新的连接池再试，
+/// 网络恢复（或 NAT 超时重连）后不需要用户手动重挂载。
+/// 只重试一次：重试次数一多，最坏耗时叠起来就能让资源管理器卡到未响应。
+const MAX_ATTEMPTS: u32 = 2;
+
+/// 局域网 / 本机地址：这类地址不该走系统代理
+/// （本机开着 Clash 之类的全局代理时，192.168.x.x 会被代理端拒绝或绕远路）
+fn is_lan_host(host: &str) -> bool {
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
+        Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback(),
+        Err(_) => false,
+    }
+}
+
+fn build_client(cert_path: &str, allow_bad_cert: bool, bypass_proxy: bool) -> Result<Client, String> {
+    let mut builder = Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        // 单次请求 10 秒封顶。这类网盘偶发不返回字节，
+        // 超时越长，界面和资源管理器被拖住的时间就越长。
+        .timeout(Duration::from_secs(10))
+        // 比空闲 keepalive 更短的连接复用时间，避免复用一个已被 NAT 掐断的连接
+        .pool_idle_timeout(Duration::from_secs(25))
+        .tcp_keepalive(Duration::from_secs(20));
+    // 局域网直连：显式忽略 NO_PROXY 之外的系统代理设置
+    if bypass_proxy {
+        builder = builder.no_proxy();
+    }
+    // 每个挂载单独开关：只对自签名/不受信任的证书放行，默认仍然全量校验
+    if allow_bad_cert {
+        builder = builder.danger_accept_invalid_certs(true);
+    }
+    if !cert_path.trim().is_empty() {
+        let pem = std::fs::read(cert_path).map_err(|e| format!("读取证书失败: {}", e))?;
+        let identity =
+            Identity::from_pem(&pem).map_err(|e| format!("证书解析失败（需含私钥的 PEM）: {}", e))?;
+        builder = builder.identity(identity);
+    }
+    builder.build().map_err(|e| format!("创建 HTTP 客户端失败: {}", e))
+}
+
+fn local_name(name: &[u8]) -> String {
+    let s = String::from_utf8_lossy(name);
+    s.rsplit(':').next().unwrap_or(&s).to_string()
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push(h * 16 + l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn month_num(m: &str) -> Option<i64> {
+    let months = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    months
+        .iter()
+        .position(|x| x.eq_ignore_ascii_case(m))
+        .map(|i| i as i64 + 1)
+}
+
+/// 公历 → 自 1970-01-01 起的天数
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// 解析 HTTP 时间（RFC 1123，如 "Wed, 21 Oct 2015 07:28:00 GMT"），返回 Unix 秒
+fn parse_http_date(s: &str) -> Option<u64> {
+    let s = s.trim();
+    let rest = match s.find(',') {
+        Some(pos) => s[pos + 1..].trim(),
+        None => s,
+    };
+    let parts: Vec<&str> = rest.split_whitespace().collect();
+    if parts.len() < 4 {
+        return None;
+    }
+    let day: i64 = parts[0].parse().ok()?;
+    let month = month_num(parts[1])?;
+    let year: i64 = parts[2].parse().ok()?;
+    let mut t = parts[3].split(':');
+    let h: i64 = t.next()?.parse().ok()?;
+    let mi: i64 = t.next()?.parse().ok()?;
+    let se: i64 = t.next()?.parse().ok()?;
+    let secs = days_from_civil(year, month, day) * 86400 + h * 3600 + mi * 60 + se;
+    if secs < 0 {
+        return None;
+    }
+    Some(secs as u64)
+}
+
+// ---------- MD5（Digest 认证需要，避免为一个算法再加依赖） ----------
+const MD5_S: [u32; 64] = [
+    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9,
+    14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15,
+    21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+];
+
+const MD5_K: [u32; 64] = [
+    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+    0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+    0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+    0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+    0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+    0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+    0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+    0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+];
+
+fn md5_hex(data: &[u8]) -> String {
+    let (mut a0, mut b0, mut c0, mut d0) = (
+        0x67452301u32,
+        0xefcdab89u32,
+        0x98badcfeu32,
+        0x10325476u32,
+    );
+    let mut msg = data.to_vec();
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_le_bytes());
+
+    for chunk in msg.chunks_exact(64) {
+        let mut m = [0u32; 16];
+        for (i, slot) in m.iter_mut().enumerate() {
+            *slot = u32::from_le_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
+        for i in 0..64 {
+            let (f, g) = match i / 16 {
+                0 => ((b & c) | (!b & d), i),
+                1 => ((d & b) | (!d & c), (5 * i + 1) % 16),
+                2 => (b ^ c ^ d, (3 * i + 5) % 16),
+                _ => (c ^ (b | !d), (7 * i) % 16),
+            };
+            let tmp = d;
+            d = c;
+            c = b;
+            let sum = a
+                .wrapping_add(f)
+                .wrapping_add(MD5_K[i])
+                .wrapping_add(m[g]);
+            b = b.wrapping_add(sum.rotate_left(MD5_S[i]));
+            a = tmp;
+        }
+        a0 = a0.wrapping_add(a);
+        b0 = b0.wrapping_add(b);
+        c0 = c0.wrapping_add(c);
+        d0 = d0.wrapping_add(d);
+    }
+    let mut out = String::with_capacity(32);
+    for v in [a0, b0, c0, d0] {
+        for byte in v.to_le_bytes() {
+            out.push_str(&format!("{:02x}", byte));
+        }
+    }
+    out
+}
+
+/// 从 WWW-Authenticate 头里抠出 Digest 参数
+fn parse_digest_challenge(value: &str) -> Option<Challenge> {
+    let lower = value.to_ascii_lowercase();
+    let idx = lower.find("digest")?;
+    let body = &value[idx + 6..];
+    let mut realm = String::new();
+    let mut nonce = String::new();
+    let mut qop = None;
+    let mut opaque = None;
+    let mut algorithm = "MD5".to_string();
+
+    let bytes: Vec<char> = body.chars().collect();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i].is_whitespace() || bytes[i] == ',') {
+            i += 1;
+        }
+        let key_start = i;
+        while i < bytes.len() && bytes[i] != '=' && bytes[i] != ',' {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != '=' {
+            break;
+        }
+        let key: String = bytes[key_start..i].iter().collect::<String>().trim().to_string();
+        i += 1;
+        let mut val = String::new();
+        if i < bytes.len() && bytes[i] == '"' {
+            i += 1;
+            while i < bytes.len() && bytes[i] != '"' {
+                val.push(bytes[i]);
+                i += 1;
+            }
+            i += 1;
+        } else {
+            while i < bytes.len() && bytes[i] != ',' {
+                val.push(bytes[i]);
+                i += 1;
+            }
+            val = val.trim().to_string();
+        }
+        match key.to_ascii_lowercase().as_str() {
+            "realm" => realm = val,
+            "nonce" => nonce = val,
+            "qop" => qop = Some(val),
+            "opaque" => opaque = Some(val),
+            "algorithm" => algorithm = val,
+            _ => {}
+        }
+    }
+    if realm.is_empty() || nonce.is_empty() {
+        return None;
+    }
+    Some(Challenge {
+        realm,
+        nonce,
+        qop,
+        opaque,
+        algorithm,
+    })
+}
+
+impl DavClient {
+    pub fn new(opts: &DavOptions) -> Result<Self, String> {
+        let mut base = Url::parse(&opts.url).map_err(|e| format!("无效的 WebDAV 地址: {}", e))?;
+        if !base.path().ends_with('/') {
+            let mut p = base.path().to_string();
+            p.push('/');
+            base.set_path(&p);
+        }
+        let cert = if opts.mode == AuthMode::Cert {
+            opts.cert_path.as_str()
+        } else {
+            ""
+        };
+        // 局域网 / 本机地址直连，别让系统代理插一脚
+        let lan = base.host_str().map_or(false, is_lan_host);
+        let client = build_client(cert, opts.allow_bad_cert, lan)?;
+        Ok(Self {
+            inner: Arc::new(Inner {
+                base,
+                mode: opts.mode,
+                user: opts.user.clone(),
+                password: opts.password.clone(),
+                token: opts.token.clone(),
+                cert_path: opts.cert_path.clone(),
+                cert_password: opts.cert_password.clone(),
+                allow_bad_cert: opts.allow_bad_cert,
+                lan,
+                client: Mutex::new(client),
+                challenge: Mutex::new(None),
+                nc: AtomicU64::new(0),
+            }),
+        })
+    }
+
+    pub fn from_config(cfg: &MountInstance) -> Result<Self, String> {
+        Self::new(&DavOptions::from_config(cfg))
+    }
+
+    pub fn mode(&self) -> AuthMode {
+        self.inner.mode
+    }
+
+    fn url_for(&self, path: &str) -> String {
+        let base = self.inner.base.as_str().trim_end_matches('/');
+        let rel = path.trim().trim_start_matches('/');
+        if rel.is_empty() {
+            format!("{}/", base)
+        } else {
+            format!("{}/{}", base, rel)
+        }
+    }
+
+    /// Digest 的 uri 参数：绝对路径 + 查询串
+    fn digest_uri(&self, url: &Url) -> String {
+        match url.query() {
+            Some(q) => format!("{}?{}", url.path(), q),
+            None => url.path().to_string(),
+        }
+    }
+
+    fn digest_header(&self, method: &str, uri: &str, ch: &Challenge) -> Option<String> {
+        if !ch.algorithm.eq_ignore_ascii_case("MD5")
+            && !ch.algorithm.eq_ignore_ascii_case("MD5-sess")
+        {
+            return None;
+        }
+        let sess = ch.algorithm.eq_ignore_ascii_case("MD5-sess");
+        let nc = self.inner.nc.fetch_add(1, Ordering::SeqCst) + 1;
+        let nc_str = format!("{:08x}", nc);
+        let cnonce = uuid::Uuid::new_v4().simple().to_string();
+        let cnonce = &cnonce[..16];
+
+        let mut ha1 = md5_hex(
+            format!(
+                "{}:{}:{}",
+                self.inner.user, ch.realm, self.inner.password
+            )
+            .as_bytes(),
+        );
+        if sess {
+            ha1 = md5_hex(format!("{}:{}:{}", ha1, ch.nonce, cnonce).as_bytes());
+        }
+        let ha2 = md5_hex(format!("{}:{}", method, uri).as_bytes());
+        let qop = ch.qop.as_deref().unwrap_or("");
+        let response = if qop.contains("auth") {
+            md5_hex(
+                format!("{}:{}:{}:{}:auth:{}", ha1, ch.nonce, nc_str, cnonce, ha2).as_bytes(),
+            )
+        } else {
+            md5_hex(format!("{}:{}:{}", ha1, ch.nonce, ha2).as_bytes())
+        };
+
+        let mut header = format!(
+            "Digest username=\"{}\", realm=\"{}\", nonce=\"{}\", uri=\"{}\", response=\"{}\", algorithm={}",
+            self.inner.user, ch.realm, ch.nonce, uri, response, ch.algorithm
+        );
+        if qop.contains("auth") {
+            header.push_str(&format!(", qop=auth, nc={}, cnonce=\"{}\"", nc_str, cnonce));
+        }
+        if let Some(opaque) = &ch.opaque {
+            header.push_str(&format!(", opaque=\"{}\"", opaque));
+        }
+        Some(header)
+    }
+
+    /// 统一出口：带认证、带断线重试的请求。
+    /// 任何一次传输层失败都会换一个全新的连接池再试，网络恢复后自动续上。
+    fn execute(
+        &self,
+        method: Method,
+        path: &str,
+        headers: Vec<(&'static str, String)>,
+        body: Option<Vec<u8>>,
+    ) -> Result<Response, String> {
+        let url = self.url_for(path);
+        let mut last_err = String::from("请求失败");
+        let mut auth_retry: u32 = 0;
+
+        for attempt in 0..MAX_ATTEMPTS {
+            let client = match self.inner.client.lock() {
+                Ok(c) => c.clone(),
+                Err(_) => return Err("连接池不可用".to_string()),
+            };
+            let mut req = client.request(method.clone(), &url);
+            for (k, v) in &headers {
+                req = req.header(*k, v.clone());
+            }
+
+            match self.inner.mode {
+                AuthMode::Basic => {
+                    if !self.inner.user.is_empty() {
+                        req = req.basic_auth(&self.inner.user, Some(&self.inner.password));
+                    }
+                }
+                AuthMode::Bearer => {
+                    if !self.inner.token.is_empty() {
+                        req = req.header(
+                            "Authorization",
+                            format!("Bearer {}", self.inner.token.trim()),
+                        );
+                    }
+                }
+                AuthMode::Digest => {
+                    let cached = self.inner.challenge.lock().ok().and_then(|c| c.clone());
+                    if let Some(ch) = cached {
+                        let uri = self.digest_uri(&Url::parse(&url).map_err(|e| e.to_string())?);
+                        if let Some(h) = self.digest_header(method.as_str(), &uri, &ch) {
+                            req = req.header("Authorization", h);
+                        }
+                    }
+                }
+                AuthMode::Cert => {
+                    let _ = &self.inner.cert_password;
+                }
+            }
+
+            if let Some(data) = &body {
+                req = req.body(data.clone());
+            }
+
+            match req.send() {
+                Ok(resp) => {
+                    if resp.status() == StatusCode::UNAUTHORIZED
+                        && self.inner.mode == AuthMode::Digest
+                        && auth_retry < 1
+                    {
+                        let challenge = resp
+                            .headers()
+                            .get_all("www-authenticate")
+                            .iter()
+                            .filter_map(|v| v.to_str().ok())
+                            .find_map(parse_digest_challenge);
+                        if let Some(ch) = challenge {
+                            if let Ok(mut slot) = self.inner.challenge.lock() {
+                                *slot = Some(ch);
+                            }
+                            auth_retry += 1;
+                            continue;
+                        }
+                    }
+                    return Ok(resp);
+                }
+                Err(e) => {
+                    last_err = format!("网络错误: {}", e);
+                    // 静默重连：丢掉旧连接池，重建一个（证书配置一并带上）
+                    let cert = if self.inner.mode == AuthMode::Cert {
+                        self.inner.cert_path.as_str()
+                    } else {
+                        ""
+                    };
+                    if let Ok(fresh) = build_client(cert, self.inner.allow_bad_cert, self.inner.lan) {
+                        if let Ok(mut slot) = self.inner.client.lock() {
+                            *slot = fresh;
+                        }
+                    }
+                    if attempt + 1 < MAX_ATTEMPTS {
+                        std::thread::sleep(Duration::from_millis(250 * (attempt as u64 + 1)));
+                    }
+                }
+            }
+        }
+        Err(last_err)
+    }
+
+    fn href_to_path(&self, href: &str) -> String {
+        let Ok(full) = self.inner.base.join(href) else {
+            return String::new();
+        };
+        let base_path = self.inner.base.path().trim_end_matches('/');
+        let p = full.path();
+        let rel = p
+            .strip_prefix(base_path)
+            .unwrap_or(p)
+            .trim_start_matches('/');
+        percent_decode(rel).trim_end_matches('/').to_string()
+    }
+
+    pub fn propfind(&self, path: &str, depth: &str) -> Result<Vec<DavEntry>, String> {
+        const BODY: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+<propfind xmlns=\"DAV:\"><prop><resourcetype/><getcontentlength/><getlastmodified/></prop></propfind>";
+        let resp = self
+            .execute(
+                Method::from_bytes(b"PROPFIND").unwrap(),
+                path,
+                vec![
+                    ("Depth", depth.to_string()),
+                    ("Content-Type", "application/xml; charset=utf-8".to_string()),
+                ],
+                Some(BODY.as_bytes().to_vec()),
+            )
+            .map_err(|e| format!("PROPFIND 请求失败: {}", e))?;
+        let status = resp.status();
+        if !status.is_success() && status.as_u16() != 207 {
+            return Err(format!("PROPFIND 返回 {}", status));
+        }
+        let text = resp.text().map_err(|e| e.to_string())?;
+        Ok(self.parse_multistatus(&text))
+    }
+
+    fn parse_multistatus(&self, text: &str) -> Vec<DavEntry> {
+        let mut reader = Reader::from_str(text);
+        reader.config_mut().trim_text(true);
+        let mut entries = Vec::new();
+        let mut in_response = false;
+        let mut href = String::new();
+        let mut is_dir = false;
+        let mut size = 0u64;
+        let mut modified: Option<u64> = None;
+        let mut tag = String::new();
+
+        loop {
+            match reader.read_event() {
+                Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
+                    let name = local_name(e.name().as_ref());
+                    match name.as_str() {
+                        "response" => {
+                            in_response = true;
+                            href.clear();
+                            is_dir = false;
+                            size = 0;
+                            modified = None;
+                        }
+                        "href" => tag = "href".into(),
+                        "getcontentlength" => tag = "size".into(),
+                        "getlastmodified" => tag = "mtime".into(),
+                        "collection" => {
+                            if in_response {
+                                is_dir = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(Event::Text(e)) => {
+                    if !tag.is_empty() {
+                        let value = e.unescape().map(|v| v.into_owned()).unwrap_or_default();
+                        match tag.as_str() {
+                            "href" => href = value,
+                            "size" => size = value.trim().parse().unwrap_or(0),
+                            "mtime" => modified = parse_http_date(&value),
+                            _ => {}
+                        }
+                        tag.clear();
+                    }
+                }
+                Ok(Event::End(e)) => {
+                    let name = local_name(e.name().as_ref());
+                    if name == "response" && in_response {
+                        let path = self.href_to_path(&href);
+                        // 根目录（path 为空）本身就是这一层，不放进列表
+                        if !path.is_empty() {
+                            let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+                            entries.push(DavEntry {
+                                path,
+                                name,
+                                is_dir,
+                                size,
+                                modified,
+                            });
+                        }
+                        in_response = false;
+                    }
+                    tag.clear();
+                }
+                Ok(Event::Eof) => break,
+                Err(_) => break,
+                _ => {}
+            }
+        }
+        entries
+    }
+
+    pub fn get(&self, path: &str) -> Result<Vec<u8>, String> {
+        let resp = self
+            .execute(Method::GET, path, Vec::new(), None)
+            .map_err(|e| format!("GET 请求失败: {}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("GET 返回 {}", resp.status()));
+        }
+        Ok(resp.bytes().map_err(|e| e.to_string())?.to_vec())
+    }
+
+    /// 按字节区间读取（HTTP Range），用于大文件流式播放，避免整文件下载。
+    /// `start`/`end` 均为闭区间，返回实际拿到的字节。
+    pub fn get_range(&self, path: &str, start: u64, end: u64) -> Result<Vec<u8>, String> {
+        let resp = self
+            .execute(
+                Method::GET,
+                path,
+                vec![("Range", format!("bytes={}-{}", start, end))],
+                None,
+            )
+            .map_err(|e| format!("Range 请求失败: {}", e))?;
+
+        let status = resp.status();
+        // 206 = 部分内容，正常情况；200 表示服务端忽略了 Range，返回了整个文件
+        if status.as_u16() == 200 {
+            let body = resp.bytes().map_err(|e| e.to_string())?;
+            let from = start as usize;
+            if from >= body.len() {
+                return Ok(Vec::new());
+            }
+            let to = std::cmp::min(body.len(), end as usize + 1);
+            return Ok(body[from..to].to_vec());
+        }
+        if !status.is_success() {
+            return Err(format!("Range 返回 {}", status));
+        }
+        Ok(resp.bytes().map_err(|e| e.to_string())?.to_vec())
+    }
+
+    pub fn put(&self, path: &str, data: &[u8]) -> Result<(), String> {
+        let resp = self
+            .execute(Method::PUT, path, Vec::new(), Some(data.to_vec()))
+            .map_err(|e| format!("PUT 请求失败: {}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("PUT 返回 {}", resp.status()));
+        }
+        Ok(())
+    }
+
+    pub fn mkcol(&self, path: &str) -> Result<(), String> {
+        let resp = self
+            .execute(Method::from_bytes(b"MKCOL").unwrap(), path, Vec::new(), None)
+            .map_err(|e| format!("MKCOL 请求失败: {}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("MKCOL 返回 {}", resp.status()));
+        }
+        Ok(())
+    }
+
+    pub fn delete(&self, path: &str) -> Result<(), String> {
+        let resp = self
+            .execute(Method::DELETE, path, Vec::new(), None)
+            .map_err(|e| format!("DELETE 请求失败: {}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("DELETE 返回 {}", resp.status()));
+        }
+        Ok(())
+    }
+
+    /// 空闲探活：连根目录做一次 Depth:0 的 PROPFIND，
+    /// 既能及早发现断网，也能让 NAT / 服务端的空闲超时不被触发。
+    pub fn probe(&self) -> bool {
+        self.propfind("", "0").is_ok()
+    }
+
+    /// 读取 WebDAV 配额：(已用字节, 可用字节)。服务端不支持时返回 None。
+    pub fn quota(&self) -> Option<(u64, u64)> {
+        const BODY: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+<propfind xmlns=\"DAV:\"><prop><quota-used-bytes/><quota-available-bytes/></prop></propfind>";
+        let resp = self
+            .execute(
+                Method::from_bytes(b"PROPFIND").ok()?,
+                "",
+                vec![
+                    ("Depth", "0".to_string()),
+                    ("Content-Type", "application/xml; charset=utf-8".to_string()),
+                ],
+                Some(BODY.as_bytes().to_vec()),
+            )
+            .ok()?;
+        if !resp.status().is_success() && resp.status().as_u16() != 207 {
+            return None;
+        }
+        let text = resp.text().ok()?;
+        let mut reader = Reader::from_str(&text);
+        reader.config_mut().trim_text(true);
+        let mut tag = String::new();
+        let mut used = None;
+        let mut available = None;
+        loop {
+            match reader.read_event() {
+                Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
+                    let name = local_name(e.name().as_ref());
+                    if name == "quota-used-bytes" || name == "quota-available-bytes" {
+                        tag = name;
+                    }
+                }
+                Ok(Event::Text(e)) => {
+                    if !tag.is_empty() {
+                        if let Ok(v) = e.unescape().unwrap_or_default().trim().parse::<u64>() {
+                            if tag == "quota-used-bytes" {
+                                used = Some(v);
+                            } else {
+                                available = Some(v);
+                            }
+                        }
+                        tag.clear();
+                    }
+                }
+                Ok(Event::Eof) => break,
+                Err(_) => break,
+                _ => {}
+            }
+        }
+        match (used, available) {
+            (Some(u), Some(a)) => Some((u, a)),
+            _ => None,
+        }
+    }
+}
