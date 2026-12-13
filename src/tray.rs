@@ -22,6 +22,13 @@ pub fn quit_requested() -> bool {
     QUIT_REQUESTED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// 托盘菜单点了「关于」：界面线程下一帧读这个标记，弹出关于窗口
+static ABOUT_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn about_requested() -> bool {
+    ABOUT_REQUESTED.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
 /// 请求退出程序（托盘菜单「退出」和主窗口右键共用）：
 /// 先置退出标记，主窗口收到 WM_CLOSE 才会真的关闭而不是收进托盘，
 /// 走的是正常流程，能卸载挂载、保存配置。
@@ -377,7 +384,9 @@ fn show_menu(tray_hwnd: Hwnd) {
             return;
         }
         let exit_text = wide("退出");
+        let about_text = wide("关于");
         // 自绘：系统默认菜单字号/行高太小，这里放大一倍
+        AppendMenuW(menu, MF_STRING | MF_OWNERDRAW, 2, about_text.as_ptr());
         AppendMenuW(menu, MF_STRING | MF_OWNERDRAW, 1, exit_text.as_ptr());
 
         let mut pt = Point { x: 0, y: 0 };
@@ -424,6 +433,15 @@ fn show_menu(tray_hwnd: Hwnd) {
         if cmd == 1 {
             request_quit();
             PostMessageW(tray_hwnd, WM_CLOSE, 0, 0);
+        } else if cmd == 2 {
+            // 先亮出主窗口，关于窗口挂它上面；界面线程下一次重绘时读标记
+            ABOUT_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+            let main = main_window();
+            if main != 0 {
+                ShowWindow(main, SW_SHOW);
+                SetForegroundWindow(main);
+                InvalidateRect(main, std::ptr::null(), 1);
+            }
         }
     }
 }
@@ -460,7 +478,7 @@ fn on_draw_item(lparam: isize) -> isize {
             MENU_FONT_H, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr(),
         );
         let old = if font != 0 { SelectObject(di.hdc, font) } else { 0 };
-        let text = wide("退出");
+        let text = wide(if di.item_id == 2 { "关于" } else { "退出" });
         // 整行都给文字，配合 DT_CENTER 水平居中
         let mut rc = Rect {
             left: di.rc_item.left,

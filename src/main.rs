@@ -163,6 +163,9 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const LANZOU_PAGE: &str = "https://niustark.lanzoue.com/b00b64994f";
 const LANZOU_CODE: &str = "9527";
 
+/// 关于窗口里 GitHub 图标点开后的地址
+const GITHUB_REPO: &str = "https://github.com/niustark/webdavmount";
+
 /// 把工作集还给系统。
 /// 浏览目录 / 播放视频时会临时分配大块缓冲，Windows 默认不会主动收回，
 /// 任务管理器里就会长期停在几百 MB；空闲时调一次即可明显回落，不影响后续使用。
@@ -306,6 +309,8 @@ struct App {
     auto_checked: bool,
     /// 更新窗口是否打开
     show_update: bool,
+    /// 关于窗口是否打开（托盘右键「关于」唤出）
+    show_about: bool,
     /// 每个挂载的空闲探活开关，卸载时置 true 让线程退出
     keepalive: HashMap<String, Arc<AtomicBool>>,
 }
@@ -334,6 +339,7 @@ impl App {
             update_shared: Arc::new(Mutex::new(UpdateState::Idle)),
             auto_checked: false,
             show_update: false,
+            show_about: false,
             keepalive: HashMap::new(),
         };
         let cache_dir = app.settings.cache_dir.clone();
@@ -696,8 +702,8 @@ impl eframe::App for App {
             }
         }
 
-        // 主窗口里点右键 = 直接退出程序（关表单时不触发，避免正在填的配置被误清）
-        if !self.show_editor {
+        // 主窗口里点右键 = 直接退出程序（关表单、开着关于窗口时不触发）
+        if !self.show_editor && !self.show_about {
             let right_clicked = ctx.input(|i| i.pointer.secondary_clicked());
             if right_clicked {
                 let inside = ctx
@@ -1007,8 +1013,73 @@ impl eframe::App for App {
 
         self.editor_ui(ctx);
 
+        // 托盘右键「关于」：托盘线程只置标记，这里开窗
+        if tray::about_requested() {
+            self.show_about = true;
+        }
+        self.about_ui(ctx);
+
         // 托盘菜单在另一个线程里，主循环空闲时也要定期醒来看标记
         ctx.request_repaint_after(Duration::from_millis(500));
+    }
+}
+
+impl App {
+    /// 「关于」窗口：软件名 / 版本号 / 点击打开的 GitHub 图标
+    fn about_ui(&mut self, ctx: &egui::Context) {
+        if !self.show_about {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("关于")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_width(196.0);
+                ui.vertical_centered(|ui| {
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new("WebDAV 挂载盘").size(20.0).strong());
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new(format!("版本 {}", APP_VERSION))
+                            .size(14.0)
+                            .color(egui::Color32::from_gray(110)),
+                    );
+                    ui.add_space(14.0);
+
+                    // GitHub 图标：黑色圆角方块 + 白色字标，悬停变浅并显示地址，点一下打开仓库
+                    let (rect, response) =
+                        ui.allocate_exact_size(egui::vec2(124.0, 38.0), egui::Sense::click());
+                    let response = response.on_hover_text(GITHUB_REPO);
+                    if response.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    let fill = if response.hovered() {
+                        egui::Color32::from_rgb(64, 66, 71)
+                    } else {
+                        egui::Color32::from_rgb(24, 26, 29)
+                    };
+                    let painter = ui.painter();
+                    painter.rect_filled(rect, 8.0, fill);
+                    painter.text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "GitHub",
+                        egui::FontId::proportional(19.0),
+                        egui::Color32::WHITE,
+                    );
+                    if response.clicked() {
+                        let _ = update::open_url(GITHUB_REPO);
+                    }
+
+                    ui.add_space(12.0);
+                });
+            });
+        if !open {
+            self.show_about = false;
+        }
     }
 }
 
