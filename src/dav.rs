@@ -97,6 +97,8 @@ struct Challenge {
     qop: Option<String>,
     opaque: Option<String>,
     algorithm: String,
+    /// `userhash=true`：username 要下发哈希值而不是明文（RFC 7616）
+    userhash: bool,
 }
 
 struct Inner {
@@ -318,6 +320,104 @@ fn md5_hex(data: &[u8]) -> String {
     out
 }
 
+/// SHA-256（FIPS 180-4）：不引外部 crate，跟上面的 MD5 一样自己算，
+/// 这样离线构建也能支持 RFC 7616 的 SHA-256 摘要认证。
+fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let mut msg = data.to_vec();
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ (!e & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+    let mut out = String::with_capacity(64);
+    for v in h {
+        for byte in v.to_be_bytes() {
+            out.push_str(&format!("{:02x}", byte));
+        }
+    }
+    out
+}
+
+/// 按挑战里的算法选哈希：MD5 / SHA-256，各自带 -sess 变体
+fn digest_hash(algorithm: &str, data: &[u8]) -> Option<(String, bool)> {
+    let lower = algorithm.trim().trim_matches('"').to_ascii_lowercase();
+    match lower.as_str() {
+        "md5" => Some((md5_hex(data), false)),
+        "md5-sess" => Some((md5_hex(data), true)),
+        "sha-256" => Some((sha256_hex(data), false)),
+        "sha-256-sess" => Some((sha256_hex(data), true)),
+        // SHA-512-256 之类暂不支持，交给调用方报错
+        _ => None,
+    }
+}
+
 /// 从 WWW-Authenticate 头里抠出 Digest 参数
 fn parse_digest_challenge(value: &str) -> Option<Challenge> {
     let lower = value.to_ascii_lowercase();
@@ -328,6 +428,7 @@ fn parse_digest_challenge(value: &str) -> Option<Challenge> {
     let mut qop = None;
     let mut opaque = None;
     let mut algorithm = "MD5".to_string();
+    let mut userhash = false;
 
     let bytes: Vec<char> = body.chars().collect();
     let mut i = 0;
@@ -365,6 +466,7 @@ fn parse_digest_challenge(value: &str) -> Option<Challenge> {
             "qop" => qop = Some(val),
             "opaque" => opaque = Some(val),
             "algorithm" => algorithm = val,
+            "userhash" => userhash = val.eq_ignore_ascii_case("true"),
             _ => {}
         }
     }
@@ -377,6 +479,7 @@ fn parse_digest_challenge(value: &str) -> Option<Challenge> {
         qop,
         opaque,
         algorithm,
+        userhash,
     })
 }
 
@@ -441,41 +544,49 @@ impl DavClient {
     }
 
     fn digest_header(&self, method: &str, uri: &str, ch: &Challenge) -> Option<String> {
-        if !ch.algorithm.eq_ignore_ascii_case("MD5")
-            && !ch.algorithm.eq_ignore_ascii_case("MD5-sess")
-        {
+        // 算法跟着服务端挑战走：MD5 / MD5-sess / SHA-256 / SHA-256-sess
+        if digest_hash(&ch.algorithm, b"").is_none() {
             return None;
         }
-        let sess = ch.algorithm.eq_ignore_ascii_case("MD5-sess");
+        let sess = ch.algorithm.trim().trim_matches('"').to_ascii_lowercase().ends_with("-sess");
         let nc = self.inner.nc.fetch_add(1, Ordering::SeqCst) + 1;
         let nc_str = format!("{:08x}", nc);
         let cnonce = uuid::Uuid::new_v4().simple().to_string();
         let cnonce = &cnonce[..16];
+        let h = |s: String| digest_hash(&ch.algorithm, s.as_bytes()).map(|(v, _)| v);
 
-        let mut ha1 = md5_hex(
-            format!(
-                "{}:{}:{}",
-                self.inner.user, ch.realm, self.inner.password
-            )
-            .as_bytes(),
-        );
+        let mut ha1 = h(format!(
+            "{}:{}:{}",
+            self.inner.user, ch.realm, self.inner.password
+        ))?;
         if sess {
-            ha1 = md5_hex(format!("{}:{}:{}", ha1, ch.nonce, cnonce).as_bytes());
+            ha1 = h(format!("{}:{}:{}", ha1, ch.nonce, cnonce))?;
         }
-        let ha2 = md5_hex(format!("{}:{}", method, uri).as_bytes());
+        let ha2 = h(format!("{}:{}", method, uri))?;
         let qop = ch.qop.as_deref().unwrap_or("");
         let response = if qop.contains("auth") {
-            md5_hex(
-                format!("{}:{}:{}:{}:auth:{}", ha1, ch.nonce, nc_str, cnonce, ha2).as_bytes(),
-            )
+            h(format!(
+                "{}:{}:{}:{}:auth:{}",
+                ha1, ch.nonce, nc_str, cnonce, ha2
+            ))?
         } else {
-            md5_hex(format!("{}:{}:{}", ha1, ch.nonce, ha2).as_bytes())
+            h(format!("{}:{}:{}", ha1, ch.nonce, ha2))?
+        };
+
+        // userhash=true 时，username 要发 H(user:realm)，密码本身仍参与 HA1
+        let user_field = if ch.userhash {
+            h(format!("{}:{}", self.inner.user, ch.realm))?
+        } else {
+            self.inner.user.clone()
         };
 
         let mut header = format!(
             "Digest username=\"{}\", realm=\"{}\", nonce=\"{}\", uri=\"{}\", response=\"{}\", algorithm={}",
-            self.inner.user, ch.realm, ch.nonce, uri, response, ch.algorithm
+            user_field, ch.realm, ch.nonce, uri, response, ch.algorithm
         );
+        if ch.userhash {
+            header.push_str(", userhash=true");
+        }
         if qop.contains("auth") {
             header.push_str(&format!(", qop=auth, nc={}, cnonce=\"{}\"", nc_str, cnonce));
         }
@@ -875,5 +986,67 @@ impl DavClient {
             (Some(u), Some(a)) => Some((u, a)),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// FIPS 180-4 官方示例向量
+    #[test]
+    fn sha256_known_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+        // 跨块边界（>64 字节）
+        assert_eq!(
+            sha256_hex(&[b'a'; 1000]),
+            "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3"
+        );
+    }
+
+    #[test]
+    fn digest_hash_dispatch() {
+        assert_eq!(
+            digest_hash("MD5", b"abc").map(|x| x.0),
+            Some("900150983cd24fb0d6963f7d28e17f72".to_string())
+        );
+        assert_eq!(digest_hash("MD5-sess", b"abc").map(|x| x.1), Some(true));
+        assert_eq!(
+            digest_hash("\"SHA-256\"", b"abc").map(|x| (x.0, x.1)),
+            Some((
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".to_string(),
+                false
+            ))
+        );
+        assert_eq!(digest_hash("SHA-256-sess", b"abc").map(|x| x.1), Some(true));
+        // 不认识的算法要拒掉，而不是拿 MD5 硬凑
+        assert!(digest_hash("SHA-512-256", b"abc").is_none());
+    }
+
+    #[test]
+    fn parse_challenge_sha256_userhash() {
+        let ch = parse_digest_challenge(
+            "Digest realm=\"r\", qop=\"auth\", algorithm=SHA-256, nonce=\"n\", userhash=true, opaque=\"o\"",
+        )
+        .unwrap();
+        assert_eq!(ch.algorithm, "SHA-256");
+        assert!(ch.userhash);
+        let ch2 = parse_digest_challenge(
+            "Digest realm=\"r\", nonce=\"n\", algorithm=\"SHA-256-sess\", qop=\"auth\"",
+        )
+        .unwrap();
+        assert_eq!(ch2.algorithm, "SHA-256-sess");
+        assert!(!ch2.userhash);
     }
 }

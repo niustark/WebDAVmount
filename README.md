@@ -62,13 +62,13 @@
 | 方式 | 说明 |
 | --- | --- |
 | Basic | 默认，每个请求带 Basic 头；123 网盘、坚果云都是这个 |
-| Digest | 先收 401 解析 `WWW-Authenticate` 再重发，支持 MD5 / MD5-sess（SHA-256 的服务端会失败） |
+| Digest | 先收 401 解析 `WWW-Authenticate` 再重发，支持 MD5 / MD5-sess / SHA-256 / SHA-256-sess，也识别 `userhash=true` |
 | Bearer | 直接带 `Authorization: Bearer <token>` |
 | 客户端证书 | 指定证书文件与口令，走双向 TLS |
 
 「允许不受信任的证书」开关按挂载单独生效：打开后不再校验证书链，只对自签名 / 不受信任的服务端放行，公网盘不要开。
 
-界面上默认走 Basic，足够覆盖 123 网盘、坚果云、群晖这类常见服务；Digest / Bearer / 客户端证书需要手改 `config.json` 里对应挂载的 `auth` 字段。
+界面上默认走 Basic，足够覆盖 123 网盘、坚果云、群晖这类常见服务；认证方式在设置窗口的「认证方式」下拉里切换，不用手改配置。
 
 ### 缓存
 
