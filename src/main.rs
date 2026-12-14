@@ -202,14 +202,22 @@ const UI_BORDER: egui::Color32 = egui::Color32::from_rgb(0xE3, 0xE6, 0xEB);
 const UI_TEXT: egui::Color32 = egui::Color32::from_rgb(0x1F, 0x23, 0x29);
 /// 次要文字（地址、提示）
 const UI_MUTED: egui::Color32 = egui::Color32::from_rgb(0x7A, 0x80, 0x89);
-/// 强调蓝：选中项、主按钮、勾选框
+/// 强调蓝：选中项、主按钮、勾选框（与程序图标同一个蓝）
 const UI_BLUE: egui::Color32 = egui::Color32::from_rgb(0x2B, 0x6C, 0xF6);
-/// 悬停时描边的浅蓝
-const UI_BLUE_EDGE: egui::Color32 = egui::Color32::from_rgb(0xB6, 0xCB, 0xFF);
-/// 按钮悬停底色
-const UI_HOVER_BG: egui::Color32 = egui::Color32::from_rgb(0xF0, 0xF4, 0xFF);
-/// 按钮按下底色
-const UI_PRESS_BG: egui::Color32 = egui::Color32::from_rgb(0xE2, 0xEB, 0xFF);
+/// 主按钮悬停时稍深一档
+const UI_BLUE_DARK: egui::Color32 = egui::Color32::from_rgb(0x1E, 0x5F, 0xE0);
+/// 主按钮悬停时浅一档
+const UI_BLUE_HOVER: egui::Color32 = egui::Color32::from_rgb(0x4A, 0x83, 0xF8);
+/// 悬停描边：比常态深一点的灰（不掺蓝，保持按钮本来就是白底灰边）
+const UI_BORDER_DARK: egui::Color32 = egui::Color32::from_rgb(0xD3, 0xD7, 0xDD);
+/// 按钮悬停底色（浅灰）
+const UI_HOVER_BG: egui::Color32 = egui::Color32::from_rgb(0xF2, 0xF3, 0xF5);
+/// 按钮按下底色（再深一档）
+const UI_PRESS_BG: egui::Color32 = egui::Color32::from_rgb(0xE8, 0xEA, 0xED);
+/// 危险操作的红（删除这类不可逆动作），取自参考按钮 #F56C6C
+const UI_DANGER: egui::Color32 = egui::Color32::from_rgb(0xF5, 0x6C, 0x6C);
+/// 危险按钮悬停
+const UI_DANGER_HOVER: egui::Color32 = egui::Color32::from_rgb(0xF7, 0x89, 0x89);
 
 /// 开关配色，取强调蓝
 const SWITCH_BLUE: egui::Color32 = UI_BLUE;
@@ -226,12 +234,13 @@ fn apply_theme(ctx: &egui::Context) {
     v.window_stroke = egui::Stroke::new(1.0, UI_BORDER);
     v.window_rounding = egui::Rounding::same(10.0);
     v.menu_rounding = egui::Rounding::same(8.0);
-    // 选中文本用半透明蓝，勾选框靠它填色
-    v.selection.bg_fill = egui::Color32::from_rgba_unmultiplied(0x2B, 0x6C, 0xF6, 0x64);
+    // 选中文本用半透明蓝；勾选框也用它填色，所以饱和度给足一点
+    v.selection.bg_fill = egui::Color32::from_rgba_unmultiplied(0x2B, 0x6C, 0xF6, 0xB4);
     v.selection.stroke = egui::Stroke::new(1.0, UI_BLUE);
     v.hyperlink_color = UI_BLUE;
 
-    // 四种交互态统一成「白底 + 1px 浅灰描边 + 圆角 6」，悬停只换底色和描边色
+    // 四种交互态统一成「白底 + 1px 浅灰描边 + 圆角 6」，
+    // 悬停只是底色转浅灰、描边略深，不掺蓝色
     let wv = |bg: egui::Color32, border: egui::Color32, fg: egui::Color32| egui::style::WidgetVisuals {
         bg_fill: bg,
         weak_bg_fill: bg,
@@ -243,9 +252,9 @@ fn apply_theme(ctx: &egui::Context) {
     };
     v.widgets.noninteractive = wv(UI_BG, UI_BORDER, UI_TEXT);
     v.widgets.inactive = wv(UI_CARD, UI_BORDER, UI_TEXT);
-    v.widgets.hovered = wv(UI_HOVER_BG, UI_BLUE_EDGE, UI_TEXT);
-    v.widgets.active = wv(UI_PRESS_BG, UI_BLUE, UI_TEXT);
-    v.widgets.open = wv(UI_HOVER_BG, UI_BLUE, UI_TEXT);
+    v.widgets.hovered = wv(UI_HOVER_BG, UI_BORDER_DARK, UI_TEXT);
+    v.widgets.active = wv(UI_PRESS_BG, UI_BORDER_DARK, UI_TEXT);
+    v.widgets.open = wv(UI_HOVER_BG, UI_BORDER_DARK, UI_TEXT);
 
     style.visuals = v;
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
@@ -254,16 +263,63 @@ fn apply_theme(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
-/// 主操作按钮：蓝底白字，用来区分「新增挂载」「提交」这类正向动作
-fn primary_button(text: &str) -> egui::Button<'static> {
-    egui::Button::new(
-        egui::RichText::new(text.to_string())
-            .size(15.0)
-            .color(egui::Color32::WHITE),
-    )
-    .fill(UI_BLUE)
-    .stroke(egui::Stroke::NONE)
-    .rounding(6.0)
+/// 实心底色按钮（蓝底板「新增挂载」「提交」、红底板「删除」）。
+/// 自己画是为了让悬停/按下能换挡，egui 的 Button::fill 一旦写死就不会随交互变。
+struct SolidButton {
+    text: String,
+    size: egui::Vec2,
+    base: egui::Color32,
+    hover: egui::Color32,
+    pressed: egui::Color32,
+}
+
+impl SolidButton {
+    fn primary(text: &str, size: egui::Vec2) -> Self {
+        Self {
+            text: text.to_string(),
+            size,
+            base: UI_BLUE,
+            hover: UI_BLUE_HOVER,
+            pressed: UI_BLUE_DARK,
+        }
+    }
+    fn danger(text: &str, size: egui::Vec2) -> Self {
+        Self {
+            text: text.to_string(),
+            size,
+            base: UI_DANGER,
+            hover: UI_DANGER_HOVER,
+            pressed: UI_DANGER,
+        }
+    }
+}
+
+impl egui::Widget for SolidButton {
+    fn ui(self, ui: &mut egui::Ui) -> egui::Response {
+        let (rect, resp) = ui.allocate_exact_size(self.size, egui::Sense::click());
+        if ui.is_rect_visible(rect) {
+            let fill = if resp.is_pointer_button_down_on() {
+                self.pressed
+            } else if resp.hovered() {
+                self.hover
+            } else {
+                self.base
+            };
+            let p = ui.painter();
+            p.rect_filled(rect, 6.0, fill);
+            p.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                &self.text,
+                egui::FontId::proportional(15.0),
+                egui::Color32::WHITE,
+            );
+        }
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        resp
+    }
 }
 
 /// 白色卡片：主窗口里每个挂载条目一张
@@ -778,7 +834,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let btn = egui::vec2(94.0, 32.0);
-                        if ui.add_sized(btn, primary_button("提交")).clicked() {
+                        if ui.add(SolidButton::primary("提交", btn)).clicked() {
                             save = true;
                         }
                         if ui.add_sized(btn, egui::Button::new("取消")).clicked() {
@@ -941,7 +997,7 @@ impl eframe::App for App {
             // 第一行：新增挂载 + 缓存路径 + 更改 + 缓存大小
             ui.horizontal(|ui| {
                 if ui
-                    .add_sized([96.0, 32.0], primary_button("新增挂载"))
+                    .add(SolidButton::primary("新增挂载", egui::vec2(96.0, 32.0)))
                     .clicked()
                 {
                     actions.push((String::new(), "new"));
@@ -1132,28 +1188,21 @@ impl eframe::App for App {
                     }
 
                     ui.horizontal(|ui| {
+                        let sz = egui::vec2(64.0, 30.0);
                         if running.is_some() {
-                            if ui.button("打开").clicked() {
+                            if ui.add_sized(sz, egui::Button::new("打开")).clicked() {
                                 actions.push((inst.id.clone(), "open"));
                             }
-                            if ui.button("卸载").clicked() {
+                            if ui.add_sized(sz, egui::Button::new("卸载")).clicked() {
                                 actions.push((inst.id.clone(), "unmount"));
                             }
-                        } else if ui.button("挂载").clicked() {
+                        } else if ui.add_sized(sz, egui::Button::new("挂载")).clicked() {
                             actions.push((inst.id.clone(), "mount"));
                         }
-                        if ui.button("编辑").clicked() {
+                        if ui.add_sized(sz, egui::Button::new("编辑")).clicked() {
                             actions.push((inst.id.clone(), "edit"));
                         }
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new("删除")
-                                        .color(egui::Color32::from_rgb(0xD0, 0x3A, 0x3A)),
-                                ),
-                            )
-                            .clicked()
-                        {
+                        if ui.add(SolidButton::danger("删除", sz)).clicked() {
                             actions.push((inst.id.clone(), "delete"));
                         }
                     });
