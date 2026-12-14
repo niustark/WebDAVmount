@@ -692,16 +692,21 @@ impl App {
 
                 ui.horizontal(|ui| {
                     ui.label("盘符");
-                    // 下拉框跟上一行的「名称」输入框等宽、左端对齐
+                    // 下拉框跟上一行的「名称」输入框等宽、左端对齐。
+                    // add_space 之前布局已经自动推进了一个 item_spacing.x，
+                    // 所以这里要把这 8 扣掉，否则下拉整体比名称框右移 8，右边缘对不上
+                    let spacing_x = ui.spacing().item_spacing.x;
                     let has_name = name_rect.width() > 1.0;
                     let gap = if has_name {
-                        (name_rect.min.x - ui.cursor().min.x).max(4.0)
+                        (name_rect.min.x - ui.cursor().min.x - spacing_x).max(0.0)
                     } else {
-                        (indent - label_w(ui, "盘符")).max(4.0)
+                        (indent - label_w(ui, "盘符") - spacing_x).max(0.0)
                     };
-                    let combo_w = if has_name { FIELD_W } else { col_w };
+                    // 宽度直接跟着名称框的实际外框走（ComboBox 的 width 就是外框宽），
+                    // 这样不管 TextEdit 实际算出多少，两边一定等宽
+                    let combo_w = if has_name { name_rect.width() } else { col_w };
                     ui.add_space(gap);
-                    egui::ComboBox::from_id_salt("drive")
+                    let combo_out = egui::ComboBox::from_id_salt("drive")
                         .selected_text(if edit.auto_drive {
                             "自动选择".to_string()
                         } else {
@@ -726,6 +731,22 @@ impl App {
                                 }
                             }
                         });
+                    // 一次性量一下两个框的实际矩形，写进 tray.log，方便核对是否真对齐
+                    {
+                        static ONCE: std::sync::Once = std::sync::Once::new();
+                        let r = combo_out.response.rect;
+                        ONCE.call_once(|| {
+                            tray::log(&format!(
+                                "[layout] name {:.1}..{:.1} (w {:.1}) | combo {:.1}..{:.1} (w {:.1})",
+                                name_rect.min.x,
+                                name_rect.max.x,
+                                name_rect.width(),
+                                r.min.x,
+                                r.max.x,
+                                r.width()
+                            ));
+                        });
+                    }
                 });
                 ui.add_space(10.0);
                 ui.separator();
