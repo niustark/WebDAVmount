@@ -649,7 +649,9 @@ impl App {
                 let field_w = 360.0;
                 // 统一控件高度：下拉框按 interact_size.y 撑高
                 ui.spacing_mut().interact_size.y = 26.0;
-                ui.set_min_width(field_w + 40.0);
+                // 宽度定死：只设 min_width 时窗口会按每帧内容宽度重新裁一次，
+                // 配合 anchor 居中就表现为整窗左右来回晃，set_width 同时压住上限
+                ui.set_width(field_w + 40.0);
                 let spacing = ui.spacing().item_spacing.x;
                 // 量出「账号」「密码」标签的宽度，后面几行都按这套尺寸排版，
                 // 使盘符下拉、URL 输入框与账号/密码输入框左右两端完全对齐
