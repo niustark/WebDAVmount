@@ -191,8 +191,96 @@ fn trim_memory() {
     }
 }
 
-/// 开关配色，取图标里的蓝色
-const SWITCH_BLUE: egui::Color32 = egui::Color32::from_rgb(37, 99, 235);
+// ---------- 界面配色：浅灰底 + 白卡片 + 蓝色强调 ----------
+/// 窗口/面板底色（浅灰），卡片浮在上面
+const UI_BG: egui::Color32 = egui::Color32::from_rgb(0xF1, 0xF3, 0xF5);
+/// 卡片、输入框、按钮的底色
+const UI_CARD: egui::Color32 = egui::Color32::from_rgb(0xFF, 0xFF, 0xFF);
+/// 分隔线与控件描边，比底色略深一点点
+const UI_BORDER: egui::Color32 = egui::Color32::from_rgb(0xE3, 0xE6, 0xEB);
+/// 主文字：偏冷的深灰，不用纯黑
+const UI_TEXT: egui::Color32 = egui::Color32::from_rgb(0x1F, 0x23, 0x29);
+/// 次要文字（地址、提示）
+const UI_MUTED: egui::Color32 = egui::Color32::from_rgb(0x7A, 0x80, 0x89);
+/// 强调蓝：选中项、主按钮、勾选框
+const UI_BLUE: egui::Color32 = egui::Color32::from_rgb(0x2B, 0x6C, 0xF6);
+/// 悬停时描边的浅蓝
+const UI_BLUE_EDGE: egui::Color32 = egui::Color32::from_rgb(0xB6, 0xCB, 0xFF);
+/// 按钮悬停底色
+const UI_HOVER_BG: egui::Color32 = egui::Color32::from_rgb(0xF0, 0xF4, 0xFF);
+/// 按钮按下底色
+const UI_PRESS_BG: egui::Color32 = egui::Color32::from_rgb(0xE2, 0xEB, 0xFF);
+
+/// 开关配色，取强调蓝
+const SWITCH_BLUE: egui::Color32 = UI_BLUE;
+
+/// 全局样式：一次设好，所有按钮/输入框/下拉都跟着变
+fn apply_theme(ctx: &egui::Context) {
+    let mut style = (*ctx.style()).clone();
+    let mut v = egui::Visuals::light();
+
+    v.panel_fill = UI_BG;
+    v.window_fill = UI_CARD;
+    v.extreme_bg_color = UI_CARD; // 输入框、下拉的内部底色
+    v.faint_bg_color = egui::Color32::from_rgb(0xFA, 0xFB, 0xFC);
+    v.window_stroke = egui::Stroke::new(1.0, UI_BORDER);
+    v.window_rounding = egui::Rounding::same(10.0);
+    v.menu_rounding = egui::Rounding::same(8.0);
+    // 选中文本用半透明蓝，勾选框靠它填色
+    v.selection.bg_fill = egui::Color32::from_rgba_unmultiplied(0x2B, 0x6C, 0xF6, 0x64);
+    v.selection.stroke = egui::Stroke::new(1.0, UI_BLUE);
+    v.hyperlink_color = UI_BLUE;
+
+    // 四种交互态统一成「白底 + 1px 浅灰描边 + 圆角 6」，悬停只换底色和描边色
+    let wv = |bg: egui::Color32, border: egui::Color32, fg: egui::Color32| egui::style::WidgetVisuals {
+        bg_fill: bg,
+        weak_bg_fill: bg,
+        bg_stroke: egui::Stroke::new(1.0, border),
+        rounding: egui::Rounding::same(6.0),
+        fg_stroke: egui::Stroke::new(1.0, fg),
+        // 默认 1.0 会让按钮悬停时撑大一圈，看着抖，这里关掉
+        expansion: 0.0,
+    };
+    v.widgets.noninteractive = wv(UI_BG, UI_BORDER, UI_TEXT);
+    v.widgets.inactive = wv(UI_CARD, UI_BORDER, UI_TEXT);
+    v.widgets.hovered = wv(UI_HOVER_BG, UI_BLUE_EDGE, UI_TEXT);
+    v.widgets.active = wv(UI_PRESS_BG, UI_BLUE, UI_TEXT);
+    v.widgets.open = wv(UI_HOVER_BG, UI_BLUE, UI_TEXT);
+
+    style.visuals = v;
+    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+    style.spacing.button_padding = egui::vec2(12.0, 6.0);
+    style.spacing.window_margin = egui::Margin::same(14.0);
+    ctx.set_style(style);
+}
+
+/// 主操作按钮：蓝底白字，用来区分「新增挂载」「提交」这类正向动作
+fn primary_button(text: &str) -> egui::Button<'static> {
+    egui::Button::new(
+        egui::RichText::new(text.to_string())
+            .size(15.0)
+            .color(egui::Color32::WHITE),
+    )
+    .fill(UI_BLUE)
+    .stroke(egui::Stroke::NONE)
+    .rounding(6.0)
+}
+
+/// 白色卡片：主窗口里每个挂载条目一张
+fn card_frame() -> egui::Frame {
+    egui::Frame::none()
+        .fill(UI_CARD)
+        .stroke(egui::Stroke::new(1.0, UI_BORDER))
+        .rounding(egui::Rounding::same(8.0))
+        .inner_margin(egui::Margin::symmetric(12.0, 10.0))
+        // 一层很淡的投影，让白卡片从浅灰底上浮起来
+        .shadow(egui::epaint::Shadow {
+            offset: egui::vec2(0.0, 1.0),
+            blur: 6.0,
+            spread: 0.0,
+            color: egui::Color32::from_black_alpha(10),
+        })
+}
 
 /// 仿 iOS 的滑动开关：整块可点，带滑动动画
 fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
@@ -206,7 +294,7 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     let bg = if *on {
         SWITCH_BLUE
     } else {
-        egui::Color32::from_rgb(198, 198, 198)
+        egui::Color32::from_rgb(0xD3, 0xD7, 0xDD)
     };
     let painter = ui.painter();
     painter.rect_filled(rect, size.y * 0.5, bg);
@@ -690,7 +778,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let btn = egui::vec2(94.0, 32.0);
-                        if ui.add_sized(btn, egui::Button::new("提交")).clicked() {
+                        if ui.add_sized(btn, primary_button("提交")).clicked() {
                             save = true;
                         }
                         if ui.add_sized(btn, egui::Button::new("取消")).clicked() {
@@ -853,16 +941,13 @@ impl eframe::App for App {
             // 第一行：新增挂载 + 缓存路径 + 更改 + 缓存大小
             ui.horizontal(|ui| {
                 if ui
-                    .add_sized(
-                        [96.0, 30.0],
-                        egui::Button::new(egui::RichText::new("新增挂载").size(16.0)),
-                    )
+                    .add_sized([96.0, 32.0], primary_button("新增挂载"))
                     .clicked()
                 {
                     actions.push((String::new(), "new"));
                 }
                 ui.add_space(4.0);
-                ui.label("缓存路径");
+                ui.label(egui::RichText::new("缓存路径").color(UI_MUTED));
                 ui.add_sized(
                     [280.0, 24.0],
                     egui::TextEdit::singleline(&mut self.settings.cache_dir)
@@ -958,10 +1043,10 @@ impl eframe::App for App {
                     info.version, LANZOU_CODE
                 );
                 egui::Frame::none()
-                    .fill(egui::Color32::from_rgb(255, 236, 236))
-                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(240, 170, 170)))
-                    .rounding(5.0)
-                    .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+                    .fill(egui::Color32::from_rgb(0xFF, 0xF4, 0xF4))
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(0xF3, 0xC9, 0xC9)))
+                    .rounding(6.0)
+                    .inner_margin(egui::Margin::symmetric(10.0, 7.0))
                     .show(ui, |ui| {
                         let resp = ui.add(
                             egui::Label::new(
@@ -1005,38 +1090,41 @@ impl eframe::App for App {
 
             for inst in self.instances.clone() {
                 let running = self.running.get(&inst.id);
-                egui::Frame::group(ui.style()).show(ui, |ui| {
+                card_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.strong(&inst.name);
                         if running.is_some() {
-                            ui.label(egui::RichText::new("已挂载").color(egui::Color32::from_rgb(22, 163, 74)));
+                            ui.label(egui::RichText::new("已挂载").color(egui::Color32::from_rgb(0x12, 0xA1, 0x50)));
                         } else {
-                            ui.label(egui::RichText::new("未挂载").color(egui::Color32::GRAY));
+                            ui.label(egui::RichText::new("未挂载").color(UI_MUTED));
                         }
                         ui.add_space(10.0);
                         // 盘符跟在挂载状态后面，一眼看到挂的是哪个盘
                         if let Some(mounted) = running {
-                            ui.label(format!("本地盘符: {}:", mounted.drive));
+                            ui.label(egui::RichText::new(format!("本地盘符: {}:", mounted.drive)).color(UI_MUTED));
                         } else {
                             // 自动选择时直接显示会拿到哪个盘符，避免只写「自动选择」看不出结果
                             let preview = self.auto_drive_preview();
-                            ui.label(format!(
-                                "本地盘符: {}",
-                                if inst.auto_drive {
-                                    match preview {
-                                        Some(c) => format!("自动选择（{}:）", c),
-                                        None => "自动选择（无可用盘符）".to_string(),
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "本地盘符: {}",
+                                    if inst.auto_drive {
+                                        match preview {
+                                            Some(c) => format!("自动选择（{}:）", c),
+                                            None => "自动选择（无可用盘符）".to_string(),
+                                        }
+                                    } else {
+                                        format!("{}:", inst.drive_letter)
                                     }
-                                } else {
-                                    format!("{}:", inst.drive_letter)
-                                }
-                            ));
+                                ))
+                                .color(UI_MUTED),
+                            );
                         }
                     });
 
                     // 服务器地址
-                    ui.label(&inst.webdav_url);
+                    ui.label(egui::RichText::new(&inst.webdav_url).color(UI_MUTED));
 
                     // 这个条目自己的失败提示，几秒后自动消失
                     if let Some((msg, _)) = self.card_errors.get(&inst.id) {
@@ -1057,7 +1145,15 @@ impl eframe::App for App {
                         if ui.button("编辑").clicked() {
                             actions.push((inst.id.clone(), "edit"));
                         }
-                        if ui.button("删除").clicked() {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("删除")
+                                        .color(egui::Color32::from_rgb(0xD0, 0x3A, 0x3A)),
+                                ),
+                            )
+                            .clicked()
+                        {
                             actions.push((inst.id.clone(), "delete"));
                         }
                     });
@@ -1354,6 +1450,7 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| {
             setup_fonts(&cc.egui_ctx);
+            apply_theme(&cc.egui_ctx);
             Ok(Box::new(App::new()))
         }),
     )
