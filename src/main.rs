@@ -475,6 +475,10 @@ struct App {
     startup_frames: u32,
     /// 主题是否已经在主窗口套过一遍
     themed: bool,
+    /// 设置窗位置日志的节流计时（抓摆动用）
+    win_log_t: Instant,
+    /// 设置窗钉住的位置（打开第一帧算一次，之后不动）
+    editor_pos: Option<egui::Pos2>,
     /// 进程启动时刻：更新检查按「启动 10 秒后」触发，跟帧率无关
     started_at: Instant,
     /// 更新检查状态（工作线程写入，界面读取）
@@ -512,6 +516,8 @@ impl App {
             menu_open: false,
             startup_frames: 0,
             themed: false,
+            win_log_t: Instant::now(),
+            editor_pos: None,
             started_at: Instant::now(),
             update_shared: Arc::new(Mutex::new(UpdateState::Idle)),
             auto_checked: false,
@@ -634,16 +640,20 @@ impl App {
             drives.sort_unstable();
         }
 
-        // 固定摆在主窗口正中：用 anchor 每帧锚到画面中心，
-        // 不依赖 egui 记忆里的旧位置（eframe 带持久化时旧位置会被写盘读回来，
-        // 所以 default_pos 上次没生效）。anchor 只算坐标，不做任何重绘重试。
+        // 位置只在打开的第一帧算一次，之后用 fixed_pos 钉死。
+        // 之前用 anchor 每帧锚中心：窗口尺寸只要有一点点变化（内容多一行、
+        // 出现滚动条、下拉展开），居中的左上角就会跟着变，看着就是整窗左右摆。
         let screen = ctx.screen_rect();
         let mut win = egui::Window::new("挂载盘设置")
             .collapsible(false)
             .resizable(false);
-        if screen.width() > 200.0 && screen.height() > 150.0 {
-            win = win.anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO);
-        }
+        win = match self.editor_pos {
+            Some(p) => win.fixed_pos(p),
+            None if screen.width() > 200.0 && screen.height() > 150.0 => {
+                win.anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            }
+            None => win,
+        };
         let shown = win.show(ctx, |ui| {
                 // 内容列宽：URL 框、账号密码行、盘符下拉框统一用它，保证左右对齐
                 let field_w = 360.0;
@@ -901,6 +911,10 @@ impl App {
 
         // 打开这一刻记一条位置日志，方便核对是否真的居中（每次打开只记一条）
         if let Some(r) = shown {
+            // 第一帧把算好的位置钉住，之后不再重算
+            if self.editor_pos.is_none() {
+                self.editor_pos = Some(r.response.rect.min);
+            }
             if !self.editor_logged {
                 self.editor_logged = true;
                 let rect = r.response.rect;
@@ -914,6 +928,21 @@ impl App {
                     screen.height(),
                     rect.center().x,
                     rect.center().y
+                ));
+            }
+            // 每 400ms 记一次窗口矩形，专门用来抓「来回摆动」到底变的是宽还是位置
+            if self.win_log_t.elapsed() >= std::time::Duration::from_millis(400) {
+                self.win_log_t = std::time::Instant::now();
+                let rect = r.response.rect;
+                let scr = ctx.screen_rect();
+                tray::log(&format!(
+                    "[win] x={:.1} y={:.1} w={:.1} h={:.1} screen={:.1}x{:.1}",
+                    rect.min.x,
+                    rect.min.y,
+                    rect.width(),
+                    rect.height(),
+                    scr.width(),
+                    scr.height()
                 ));
             }
         }
@@ -1302,6 +1331,7 @@ impl eframe::App for App {
                     self.new_item = false;
                     self.show_editor = true;
                     self.editor_logged = false;
+                    self.editor_pos = None;
                     self.editor_error = None;
                 }
                 "delete" => {
@@ -1314,6 +1344,7 @@ impl eframe::App for App {
                     self.new_item = true;
                     self.show_editor = true;
                     self.editor_logged = false;
+                    self.editor_pos = None;
                     self.editor_error = None;
                 }
                 _ => {}
