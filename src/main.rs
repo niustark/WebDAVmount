@@ -226,6 +226,14 @@ const UI_SCROLL_ACTIVE: egui::Color32 = egui::Color32::from_rgb(0xA8, 0xB0, 0xBC
 /// 开关配色，取强调蓝
 const SWITCH_BLUE: egui::Color32 = UI_BLUE;
 
+/// 下拉弹层里的「选中项」用不透明主题蓝 + 白字，跟实心按钮是同一个蓝。
+/// 全局的 selection.bg_fill 是半透明的（勾选框要透出底色才好看），只在弹层里覆盖。
+fn combo_selection_style(ui: &mut egui::Ui) {
+    let v = ui.visuals_mut();
+    v.selection.bg_fill = UI_BLUE;
+    v.selection.stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
+}
+
 /// 这套配色对应的 Visuals
 fn theme_visuals() -> egui::Visuals {
     let mut v = egui::Visuals::light();
@@ -697,6 +705,7 @@ impl App {
                         })
                         .width(combo_w)
                         .show_ui(ui, |ui| {
+                            combo_selection_style(ui);
                             if ui.selectable_label(edit.auto_drive, "自动选择").clicked() {
                                 edit.auto_drive = true;
                             }
@@ -752,6 +761,7 @@ impl App {
                         .selected_text(current.label())
                         .width(combo_w)
                         .show_ui(ui, |ui| {
+                            combo_selection_style(ui);
                             for mode in AuthMode::ALL.iter() {
                                 let tip = match mode {
                                     AuthMode::Basic => "最常见的 WebDAV 认证，123 网盘、坚果云、群晖都用它",
@@ -1036,7 +1046,7 @@ impl eframe::App for App {
                 );
                 if ui
                     .add_sized(
-                        [56.0, 30.0],
+                        [56.0, 32.0],
                         egui::Button::new(egui::RichText::new("更改").size(16.0)),
                     )
                     .clicked()
@@ -1058,11 +1068,12 @@ impl eframe::App for App {
                     }
                     let icon = self.hamburger.as_ref().unwrap().clone();
                     let button = egui::Button::image(
-                        egui::Image::new((icon.id(), egui::vec2(22.0, 22.0))),
+                        egui::Image::new((icon.id(), egui::vec2(20.0, 20.0))),
                     )
                     .frame(true)
                     .rounding(5.0)
-                    .min_size(egui::vec2(30.0, 30.0));
+                    // 图标 20 + 上下 padding 6+6 = 32，跟「新增挂载」「更改」齐平
+                    .min_size(egui::vec2(34.0, 32.0));
                     let resp = ui.add(button);
                     if resp.clicked() {
                         self.menu_open = !self.menu_open;
@@ -1108,7 +1119,7 @@ impl eframe::App for App {
                 });
             });
 
-            ui.add_space(4.0);
+            ui.add_space(2.0);
 
             // 有新版本时在最上面挂一条提示：点它直接打开下载页，提取码直接写在提示里
             let available = match self.update_shared.lock() {
@@ -1153,7 +1164,7 @@ impl eframe::App for App {
             }
 
             ui.separator();
-            ui.add_space(4.0);
+            ui.add_space(2.0);
 
             // 全局状态行已去掉，失败提示只在对应卡片 / 设置窗里短暂出现
             self.tick_messages(ctx);
@@ -1162,6 +1173,8 @@ impl eframe::App for App {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+            // 卡片之间挨紧一点，不然一屏看不到几张
+            ui.spacing_mut().item_spacing.y = 5.0;
             if self.instances.is_empty() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(60.0);
