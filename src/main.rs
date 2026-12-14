@@ -218,13 +218,16 @@ const UI_PRESS_BG: egui::Color32 = egui::Color32::from_rgb(0xE8, 0xEA, 0xED);
 const UI_DANGER: egui::Color32 = egui::Color32::from_rgb(0xF5, 0x6C, 0x6C);
 /// 危险按钮悬停
 const UI_DANGER_HOVER: egui::Color32 = egui::Color32::from_rgb(0xF7, 0x89, 0x89);
+/// 滚动条手柄的三档灰（滚动条用 bg_fill，按钮用 weak_bg_fill，各管各的）
+const UI_SCROLL: egui::Color32 = egui::Color32::from_rgb(0xC9, 0xCF, 0xD8);
+const UI_SCROLL_HOVER: egui::Color32 = egui::Color32::from_rgb(0xB4, 0xBB, 0xC6);
+const UI_SCROLL_ACTIVE: egui::Color32 = egui::Color32::from_rgb(0xA8, 0xB0, 0xBC);
 
 /// 开关配色，取强调蓝
 const SWITCH_BLUE: egui::Color32 = UI_BLUE;
 
-/// 全局样式：一次设好，所有按钮/输入框/下拉都跟着变
-fn apply_theme(ctx: &egui::Context) {
-    let mut style = (*ctx.style()).clone();
+/// 这套配色对应的 Visuals
+fn theme_visuals() -> egui::Visuals {
     let mut v = egui::Visuals::light();
 
     v.panel_fill = UI_BG;
@@ -239,28 +242,40 @@ fn apply_theme(ctx: &egui::Context) {
     v.selection.stroke = egui::Stroke::new(1.0, UI_BLUE);
     v.hyperlink_color = UI_BLUE;
 
-    // 四种交互态统一成「白底 + 1px 浅灰描边 + 圆角 6」，
-    // 悬停只是底色转浅灰、描边略深，不掺蓝色
-    let wv = |bg: egui::Color32, border: egui::Color32, fg: egui::Color32| egui::style::WidgetVisuals {
+    // 普通按钮：不填底色，只有一圈 1px 描边，悬停才转浅灰，按下再深一档。
+    // bg_fill 和 weak_bg_fill 要分开设：egui 的按钮取 weak_bg_fill，
+    // 而滚动条手柄取 bg_fill，所以后者留一支中性灰，不能跟着透明。
+    let wv = |bg: egui::Color32,
+              weak: egui::Color32,
+              border: egui::Color32,
+              fg: egui::Color32|
+     egui::style::WidgetVisuals {
         bg_fill: bg,
-        weak_bg_fill: bg,
+        weak_bg_fill: weak,
         bg_stroke: egui::Stroke::new(1.0, border),
         rounding: egui::Rounding::same(6.0),
         fg_stroke: egui::Stroke::new(1.0, fg),
         // 默认 1.0 会让按钮悬停时撑大一圈，看着抖，这里关掉
         expansion: 0.0,
     };
-    v.widgets.noninteractive = wv(UI_BG, UI_BORDER, UI_TEXT);
-    v.widgets.inactive = wv(UI_CARD, UI_BORDER, UI_TEXT);
-    v.widgets.hovered = wv(UI_HOVER_BG, UI_BORDER_DARK, UI_TEXT);
-    v.widgets.active = wv(UI_PRESS_BG, UI_BORDER_DARK, UI_TEXT);
-    v.widgets.open = wv(UI_HOVER_BG, UI_BORDER_DARK, UI_TEXT);
+    v.widgets.noninteractive = wv(UI_BG, UI_BG, UI_BORDER, UI_TEXT);
+    v.widgets.inactive = wv(UI_SCROLL, egui::Color32::TRANSPARENT, UI_BORDER, UI_TEXT);
+    v.widgets.hovered = wv(UI_SCROLL_HOVER, UI_HOVER_BG, UI_BORDER_DARK, UI_TEXT);
+    v.widgets.active = wv(UI_SCROLL_ACTIVE, UI_PRESS_BG, UI_BORDER_DARK, UI_TEXT);
+    v.widgets.open = wv(UI_HOVER_BG, UI_HOVER_BG, UI_BORDER_DARK, UI_TEXT);
+    v
+}
 
-    style.visuals = v;
-    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-    style.spacing.button_padding = egui::vec2(12.0, 6.0);
-    style.spacing.window_margin = egui::Margin::same(14.0);
-    ctx.set_style(style);
+/// 把主题套到并存的全部样式上。
+/// 只用 ctx.set_style 会落在「默认样式」上，已经被建好的根 viewport 不认，
+/// 所以主窗口第一帧还要再跑一次 all_styles_mut 才能真正生效。
+fn apply_theme(ctx: &egui::Context) {
+    ctx.all_styles_mut(|style| {
+        style.visuals = theme_visuals();
+        style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+        style.spacing.button_padding = egui::vec2(12.0, 6.0);
+        style.spacing.window_margin = egui::Margin::same(14.0);
+    });
 }
 
 /// 实心底色按钮（蓝底板「新增挂载」「提交」、红底板「删除」）。
@@ -450,6 +465,8 @@ struct App {
     menu_open: bool,
     /// 启动帧计数：用来在窗口真正建好后再按设置决定是否隐藏
     startup_frames: u32,
+    /// 主题是否已经在主窗口套过一遍
+    themed: bool,
     /// 进程启动时刻：更新检查按「启动 10 秒后」触发，跟帧率无关
     started_at: Instant,
     /// 更新检查状态（工作线程写入，界面读取）
@@ -486,6 +503,7 @@ impl App {
             hamburger: None,
             menu_open: false,
             startup_frames: 0,
+            themed: false,
             started_at: Instant::now(),
             update_shared: Arc::new(Mutex::new(UpdateState::Idle)),
             auto_checked: false,
@@ -907,6 +925,13 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // 主题必须在主窗口第一帧再套一遍：启动时在 creator 里设的样式只落到默认样式上，
+        // 已被建好的根 viewport 不认，会出现「按钮还是系统默认灰」的现象。
+        if !self.themed {
+            self.themed = true;
+            apply_theme(ctx);
+        }
+
         // 首次显示时把窗口摆到桌面正中；刚启动那一两帧还拿不到显示器尺寸。
         // 注意：窗口按设置「启动后隐藏」时 egui 永远拿不到显示器尺寸，
         // 所以试到第 20 帧就放弃，不能一直 request_repaint（否则界面线程空转 100% CPU）。
@@ -1083,7 +1108,7 @@ impl eframe::App for App {
                 });
             });
 
-            ui.add_space(8.0);
+            ui.add_space(4.0);
 
             // 有新版本时在最上面挂一条提示：点它直接打开下载页，提取码直接写在提示里
             let available = match self.update_shared.lock() {
@@ -1128,7 +1153,7 @@ impl eframe::App for App {
             }
 
             ui.separator();
-            ui.add_space(8.0);
+            ui.add_space(4.0);
 
             // 全局状态行已去掉，失败提示只在对应卡片 / 设置窗里短暂出现
             self.tick_messages(ctx);
