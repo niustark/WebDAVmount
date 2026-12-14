@@ -241,6 +241,8 @@ extern "system" {
     fn SelectObject(hdc: isize, obj: isize) -> isize;
     fn SetTextColor(hdc: isize, color: u32) -> u32;
     fn GetSysColorBrush(index: i32) -> isize;
+    /// 自绘菜单高亮用的纯色刷子（颜色值，不是系统色号）
+    fn CreateSolidBrush(color: u32) -> isize;
 }
 
 #[link(name = "gdi32")]
@@ -466,10 +468,19 @@ fn on_draw_item(lparam: isize) -> isize {
             return 0;
         }
         const ODS_SELECTED: u32 = 0x0001;
-        // COLOR_MENUHILIGHT=29 / COLOR_MENU=4
+        // 选中项用程序主题蓝 #2B6CF6（COLORREF 是 0x00BBGGRR），
+        // 不再用系统的 COLOR_MENUHILIGHT，那样跟界面其它蓝色对不上
         let selected = di.item_state & ODS_SELECTED != 0;
-        let brush = GetSysColorBrush(if selected { 29 } else { 4 });
+        let brush = if selected {
+            CreateSolidBrush(0x00F6_6C_2B)
+        } else {
+            // COLOR_MENU=4
+            GetSysColorBrush(4)
+        };
         FillRect(di.hdc, &di.rc_item as *const Rect as *mut Rect, brush);
+        if selected {
+            DeleteObject(brush);
+        }
         // 白色/黑色文字（COLOR_MENUTEXT=7）
         SetTextColor(di.hdc, if selected { 0x00FF_FFFF } else { 0x0000_0000 });
         SetBkMode(di.hdc, 1); // TRANSPARENT
