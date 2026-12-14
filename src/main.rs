@@ -670,13 +670,17 @@ impl App {
                 // 落在同一条竖线上（之前少算一个间距，右边缘差 8px）
                 let col_w = input_w * 2.0 + spacing * 2.0 + l2;
                 let row_h = 26.0;
+                // 名称框和盘符下拉统一用这个外宽：输入框靠 add_sized 精确占位，
+                // 下拉靠 ComboBox::width（它算出来的外宽正好等于给它的数），两边才能真对齐
+                const FIELD_W: f32 = 196.0;
+                const FIELD_H: f32 = 30.0;
                 // 名称输入框的实际矩形，盘符下拉要跟它等宽、左端对齐
                 let mut name_rect = egui::Rect::NOTHING;
                 ui.horizontal(|ui| {
                     ui.label("名称");
-                    let name_edit = ui.add(
+                    let name_edit = ui.add_sized(
+                        [FIELD_W, FIELD_H],
                         egui::TextEdit::singleline(&mut edit.name)
-                            .desired_width(190.0)
                             .margin(egui::Margin::symmetric(6.0, 6.0)),
                     );
                     name_rect = name_edit.rect;
@@ -695,7 +699,7 @@ impl App {
                     } else {
                         (indent - label_w(ui, "盘符")).max(4.0)
                     };
-                    let combo_w = if has_name { name_rect.width() } else { col_w };
+                    let combo_w = if has_name { FIELD_W } else { col_w };
                     ui.add_space(gap);
                     egui::ComboBox::from_id_salt("drive")
                         .selected_text(if edit.auto_drive {
@@ -1029,40 +1033,14 @@ impl eframe::App for App {
         let mut actions: Vec<(String, &'static str)> = Vec::new();
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            // 第一行：新增挂载 + 缓存路径 + 更改 + 缓存大小
+            // 竖向挨紧：默认每两个控件之间塞 8，这里收到 4，
+            // 分隔线上下一共能省掉二十来个像素
+            ui.spacing_mut().item_spacing.y = 4.0;
+            // 第一行：整行从右往左排——最右菜单按钮，「更改」紧贴在它左边（间距走
+            // item_spacing.x = 8，跟卡片里按钮之间的距离完全一致），缓存路径框吃满
+            // 剩下的宽度，最左才是「新增挂载」
             ui.horizontal(|ui| {
-                if ui
-                    .add(SolidButton::primary("新增挂载", egui::vec2(96.0, 32.0)))
-                    .clicked()
-                {
-                    actions.push((String::new(), "new"));
-                }
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new("缓存路径").color(UI_MUTED));
-                ui.add_sized(
-                    [280.0, 24.0],
-                    egui::TextEdit::singleline(&mut self.settings.cache_dir)
-                        .margin(egui::Margin::symmetric(5.0, 4.0)),
-                );
-                if ui
-                    .add_sized(
-                        [56.0, 32.0],
-                        egui::Button::new(egui::RichText::new("更改").size(16.0)),
-                    )
-                    .clicked()
-                {
-                    let mut dialog = rfd::FileDialog::new();
-                    if Path::new(&self.settings.cache_dir).is_dir() {
-                        dialog = dialog.set_directory(&self.settings.cache_dir);
-                    }
-                    if let Some(dir) = dialog.pick_folder() {
-                        self.settings.cache_dir = dir.to_string_lossy().into_owned();
-                    }
-                }
-                ui.add_space(4.0);
-
-                // 最右边放个三横杆菜单按钮，两个开关收进菜单里
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if self.hamburger.is_none() {
                         self.hamburger = Some(hamburger_texture(ui.ctx()));
                     }
@@ -1116,10 +1094,42 @@ impl eframe::App for App {
                             self.menu_open = false;
                         }
                     }
-                });
-            });
 
-            ui.add_space(2.0);
+                // 「更改」：紧挨菜单按钮，中间只有 8 的 item_spacing
+                if ui
+                    .add_sized(
+                        [56.0, 32.0],
+                        egui::Button::new(egui::RichText::new("更改").size(16.0)),
+                    )
+                    .clicked()
+                {
+                    let mut dialog = rfd::FileDialog::new();
+                    if Path::new(&self.settings.cache_dir).is_dir() {
+                        dialog = dialog.set_directory(&self.settings.cache_dir);
+                    }
+                    if let Some(dir) = dialog.pick_folder() {
+                        self.settings.cache_dir = dir.to_string_lossy().into_owned();
+                    }
+                }
+
+                // 缓存路径框：把中间剩下的宽度全吃掉，别留一大片空白
+                // （预留标签 ~60、新增挂载 96，再留两条 8 的间距）
+                let edit_w = (ui.available_width() - 60.0 - 96.0 - 16.0).max(140.0);
+                ui.add_sized(
+                    [edit_w, 26.0],
+                    egui::TextEdit::singleline(&mut self.settings.cache_dir)
+                        .margin(egui::Margin::symmetric(5.0, 4.0)),
+                );
+                ui.label(egui::RichText::new("缓存路径").color(UI_MUTED));
+
+                if ui
+                    .add(SolidButton::primary("新增挂载", egui::vec2(96.0, 32.0)))
+                    .clicked()
+                {
+                    actions.push((String::new(), "new"));
+                }
+            });
+            });
 
             // 有新版本时在最上面挂一条提示：点它直接打开下载页，提取码直接写在提示里
             let available = match self.update_shared.lock() {
@@ -1164,7 +1174,6 @@ impl eframe::App for App {
             }
 
             ui.separator();
-            ui.add_space(2.0);
 
             // 全局状态行已去掉，失败提示只在对应卡片 / 设置窗里短暂出现
             self.tick_messages(ctx);
