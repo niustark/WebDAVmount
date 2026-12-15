@@ -58,6 +58,10 @@ const WM_CLOSE: u32 = 0x0010;
 const NIF_MESSAGE: u32 = 0x0001;
 const NIF_ICON: u32 = 0x0002;
 const NIF_TIP: u32 = 0x0004;
+const NIF_INFO: u32 = 0x0010;
+/// 气泡图标：无 / 信息 / 警告 / 错误
+const NIIF_NONE: u32 = 0;
+const NIIF_ERROR: u32 = 3;
 const NIM_ADD: u32 = 0x0000;
 const NIM_MODIFY: u32 = 0x0001;
 const NIM_DELETE: u32 = 0x0002;
@@ -129,6 +133,44 @@ struct NotifyIconDataW {
     info_flags: u32,
     guid_item: [u8; 16],
     balloon_icon: isize,
+}
+
+/// Win32 ICONINFO，用来把蓝云图标加个红点后合成新的 HICON
+#[repr(C)]
+struct IconInfo {
+    f_icon: i32,
+    x_hotspot: u32,
+    y_hotspot: u32,
+    hbm_mask: isize,
+    hbm_color: isize,
+}
+
+/// Win32 BITMAPINFO（32bpp 无颜色表），用于读写图标位图像素
+#[repr(C)]
+struct BitmapInfo {
+    size: u32,
+    width: i32,
+    height: i32,
+    planes: u16,
+    bpp: u16,
+    compression: u32,
+    image_size: u32,
+    xppm: i32,
+    yppm: i32,
+    used: u32,
+    important: u32,
+}
+
+/// Win32 BITMAP，用 GetObjectW 查询图标位图的实际尺寸
+#[repr(C)]
+struct BitmapObject {
+    bm_type: i32,
+    bm_width: i32,
+    bm_height: i32,
+    bm_width_bytes: i32,
+    bm_planes: u16,
+    bm_bits: u16,
+    bm_bits_ptr: *mut core::ffi::c_void,
 }
 
 /// 菜单自绘数据：行高 48、字号 20（比系统默认略大，看着正常不显小）
@@ -205,6 +247,8 @@ extern "system" {
     fn PostQuitMessage(code: i32);
     fn PostMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> i32;
     fn LoadIconW(instance: isize, name: *const u16) -> isize;
+    fn GetIconInfo(icon: isize, info: *mut IconInfo) -> i32;
+    fn CreateIconIndirect(info: *const IconInfo) -> isize;
     fn IsWindowVisible(hwnd: Hwnd) -> i32;
     fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
     fn SetForegroundWindow(hwnd: Hwnd) -> i32;
@@ -264,6 +308,29 @@ extern "system" {
         face: *const u16,
     ) -> isize;
     fn DeleteObject(obj: isize) -> i32;
+    fn CreateCompatibleDC(hdc: isize) -> isize;
+    fn DeleteDC(hdc: isize) -> i32;
+    fn Ellipse(hdc: isize, left: i32, top: i32, right: i32, bottom: i32) -> i32;
+    fn GetObjectW(handle: isize, size: i32, out: *mut core::ffi::c_void) -> i32;
+    fn CreateBitmap(width: i32, height: i32, planes: u32, bpp: u32, bits: *const core::ffi::c_void) -> isize;
+    fn GetDIBits(
+        hdc: isize,
+        bitmap: isize,
+        start: u32,
+        count: u32,
+        bits: *mut core::ffi::c_void,
+        info: *mut BitmapInfo,
+        usage: u32,
+    ) -> i32;
+    fn SetDIBits(
+        hdc: isize,
+        bitmap: isize,
+        start: u32,
+        count: u32,
+        bits: *const core::ffi::c_void,
+        info: *const BitmapInfo,
+        usage: u32,
+    ) -> i32;
 }
 
 #[link(name = "shell32")]
@@ -299,6 +366,202 @@ pub fn log(msg: &str) {
             .unwrap_or(0);
         let _ = writeln!(f, "[{}] {}", stamp, msg);
     }
+}
+
+/// 上传失败后的持续标记。气泡会被系统按时收走，图标和悬停提示能一直留着。
+/// Some(简述) 表示有失败还没被用户确认。
+static FAILURE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn failure_brief() -> Option<String> {
+    FAILURE.lock().ok().and_then(|g| g.clone())
+}
+
+/// 缓存带红点的图标：只在第一次失败时合成，之后复用同一个 HICON
+static DOT_ICON: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+
+/// 在蓝云右下角叠一个小红点，作为低调的失败标记。
+/// 直接改 32bpp 位图的 BGRA 像素（GDI 画刷会丢掉 alpha，所以不能用 Ellipse）：
+/// 白色描边 + 红色圆心，画在图标原本就不透明的区域内，AND mask 不用动。
+unsafe fn make_dot_icon(base: isize) -> isize {
+    let mut src: IconInfo = std::mem::zeroed();
+    if GetIconInfo(base, &mut src) == 0 || src.hbm_color == 0 {
+        return 0;
+    }
+    let mut bitmap_obj: BitmapObject = std::mem::zeroed();
+    if GetObjectW(
+        src.hbm_color,
+        std::mem::size_of::<BitmapObject>() as i32,
+        &mut bitmap_obj as *mut _ as *mut core::ffi::c_void,
+    ) == 0
+    {
+        DeleteObject(src.hbm_color);
+        DeleteObject(src.hbm_mask);
+        return 0;
+    }
+    let width = bitmap_obj.bm_width.max(1) as usize;
+    let height = bitmap_obj.bm_height.max(1) as usize;
+
+    let dc = CreateCompatibleDC(0);
+    if dc == 0 {
+        DeleteObject(src.hbm_color);
+        DeleteObject(src.hbm_mask);
+        return 0;
+    }
+    let mut info = BitmapInfo {
+        size: std::mem::size_of::<BitmapInfo>() as u32,
+        width: width as i32,
+        height: height as i32,
+        planes: 1,
+        bpp: 32,
+        compression: 0,
+        image_size: (width * height * 4) as u32,
+        xppm: 0,
+        yppm: 0,
+        used: 0,
+        important: 0,
+    };
+    let mut pixels = vec![0u8; width * height * 4];
+    let ok = GetDIBits(
+        dc,
+        src.hbm_color,
+        0,
+        height as u32,
+        pixels.as_mut_ptr() as *mut core::ffi::c_void,
+        &mut info,
+        0,
+    );
+    if ok == 0 {
+        DeleteDC(dc);
+        DeleteObject(src.hbm_color);
+        DeleteObject(src.hbm_mask);
+        return 0;
+    }
+
+    // GetDIBits 返回自下而上的 BGRA；右下角对应低行号、大列号
+    let center_x = width as i32 * 3 / 4;
+    let center_y = height as i32 / 4; // 自下而上，所以底部在小的 y 上
+    let white_r2 = ((width as i32 * 3) / 16).pow(2).max(9);
+    let red_r2 = ((width as i32 * 2) / 16).pow(2).max(4);
+    for row in 0..height {
+        for col in 0..width {
+            let dx = col as i32 - center_x;
+            let dy = row as i32 - center_y;
+            let dist2 = dx * dx + dy * dy;
+            if dist2 > white_r2 {
+                continue;
+            }
+            let idx = (row * width + col) * 4;
+            let (b, g, r, a): (u8, u8, u8, u8) = if dist2 <= red_r2 {
+                (0, 0, 255, 255) // BGRA 纯红
+            } else {
+                (255, 255, 255, 255) // BGRA 白色描边
+            };
+            pixels[idx] = b;
+            pixels[idx + 1] = g;
+            pixels[idx + 2] = r;
+            pixels[idx + 3] = a;
+        }
+    }
+    SetDIBits(
+        dc,
+        src.hbm_color,
+        0,
+        height as u32,
+        pixels.as_ptr() as *const core::ffi::c_void,
+        &info,
+        0,
+    );
+    DeleteDC(dc);
+
+    let icon_info = IconInfo {
+        f_icon: 1,
+        x_hotspot: (width / 2) as u32,
+        y_hotspot: (height / 2) as u32,
+        hbm_mask: src.hbm_mask,
+        hbm_color: src.hbm_color,
+    };
+    let icon = CreateIconIndirect(&icon_info);
+    // CreateIconIndirect 会复制两张位图，这里的原图可以释放
+    DeleteObject(src.hbm_color);
+    DeleteObject(src.hbm_mask);
+    icon
+}
+
+/// 当前状态对应的托盘图标：正常蓝云；失败时蓝云角上带红点
+unsafe fn icon_for_state(instance: isize) -> isize {
+    let base = LoadIconW(instance, 1 as *const u16);
+    if failure_brief().is_none() {
+        return base;
+    }
+    let dotted = *DOT_ICON.get_or_init(|| make_dot_icon(base));
+    // 合成失败时退回原蓝云，至少不能让托盘图标消失
+    if dotted == 0 { base } else { dotted }
+}
+
+/// 按当前状态切换托盘图标和悬停提示：正常蓝云 / 失败蓝云带红点
+unsafe fn apply_icon() {
+    let hwnd = TRAY_HWND.load(std::sync::atomic::Ordering::SeqCst);
+    if hwnd == 0 {
+        return;
+    }
+    TRAY_HICON = icon_for_state(GetModuleHandleW(std::ptr::null()));
+    let mut nid = build_nid(hwnd);
+    nid.uflags = NIF_ICON | NIF_TIP;
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+/// 标记一次上传失败：托盘图标变红、悬停提示带上失败原因，一直保留到确认
+pub fn mark_failure(message: &str) {
+    let brief: String = message.chars().take(48).collect();
+    if let Ok(mut g) = FAILURE.lock() {
+        *g = Some(brief);
+    }
+    unsafe { apply_icon() };
+}
+
+/// 确认失败：用户点了托盘图标，或后续上传成功，恢复蓝色图标
+pub fn acknowledge_failure() {
+    let changed = FAILURE
+        .lock()
+        .ok()
+        .map(|mut g| g.take().is_some())
+        .unwrap_or(false);
+    if changed {
+        unsafe { apply_icon() };
+        log("已确认上传失败，托盘图标恢复正常");
+    }
+}
+
+/// 弹一条托盘气泡通知（窗口隐藏时也能让用户看到上传结果）。
+/// 失败时同时挂上持续标记；成功时清掉旧的失败标记。
+/// 依赖托盘已初始化；未初始化时只记日志，不打扰。
+pub fn notify(title: &str, message: &str, is_error: bool) {
+    if is_error {
+        mark_failure(message);
+    } else {
+        acknowledge_failure();
+    }
+    let hwnd = TRAY_HWND.load(std::sync::atomic::Ordering::SeqCst);
+    if hwnd == 0 {
+        log(&format!("[通知跳过-托盘未就绪] {}：{}", title, message));
+        return;
+    }
+    let mut nid = build_nid(hwnd);
+    nid.uflags = NIF_INFO;
+    for (i, c) in title.encode_utf16().take(63).enumerate() {
+        nid.info_title[i] = c;
+    }
+    for (i, c) in message.encode_utf16().take(255).enumerate() {
+        nid.info[i] = c;
+    }
+    nid.info_flags = if is_error { NIIF_ERROR } else { NIIF_NONE };
+    nid.timeout_or_version = 5000; // NIF_INFO 时这个字段是显示毫秒数
+    unsafe {
+        if Shell_NotifyIconW(NIM_MODIFY, &nid) == 0 {
+            log(&format!("[通知发送失败] {}：{}", title, message));
+        }
+    }
+    log(&format!("[通知] {}：{}", title, message));
 }
 
 /// 找到本进程的主窗口。
@@ -514,6 +777,8 @@ extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) 
         WM_TRAY => {
             let event = (lparam as u32) & 0xFFFF;
             if event == WM_LBUTTONUP {
+                // 点托盘图标就算用户已经注意到失败，立即恢复正常图标
+                acknowledge_failure();
                 toggle_main_window();
             } else if event == WM_RBUTTONUP {
                 show_menu(hwnd);
@@ -586,8 +851,7 @@ unsafe fn run() {
         return;
     }
 
-    // 图标直接取 exe 内嵌资源（app.rc 里 ID 为 1）
-    let icon = LoadIconW(instance, 1 as *const u16);
+    let icon = icon_for_state(instance);
     if icon == 0 {
         log("LoadIconW 取不到图标资源");
     }
@@ -630,10 +894,17 @@ pub fn icon_ok() -> bool {
 /// 保存图标句柄和 TaskbarCreated 消息号：资源管理器重启后要能自动补图标
 static mut TRAY_HICON: isize = 0;
 static mut TASKBAR_CREATED: u32 = 0;
+/// 托盘消息窗口句柄，供气泡通知使用（0 表示托盘尚未初始化）
+static TRAY_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 fn build_nid(hwnd: Hwnd) -> NotifyIconDataW {
+    // 悬停提示跟着失败标记走：即使气泡已经消失，鼠标移上去还能看到原因
+    let tip_text = match failure_brief() {
+        Some(s) => format!("WebDAV 挂载客户端 · 上传失败：{}", s),
+        None => "WebDAV 挂载客户端".to_string(),
+    };
     let mut tip = [0u16; 128];
-    for (i, c) in "WebDAV 挂载客户端".encode_utf16().take(127).enumerate() {
+    for (i, c) in tip_text.encode_utf16().take(127).enumerate() {
         tip[i] = c;
     }
     NotifyIconDataW {
@@ -657,6 +928,7 @@ fn build_nid(hwnd: Hwnd) -> NotifyIconDataW {
 
 /// 添加托盘图标（先删一次，避免上次没清干净的残留 ID 冲突）
 fn add_icon(hwnd: Hwnd) -> bool {
+    TRAY_HWND.store(hwnd, std::sync::atomic::Ordering::SeqCst);
     let nid = build_nid(hwnd);
     unsafe {
         Shell_NotifyIconW(NIM_DELETE, &nid);

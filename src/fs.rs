@@ -5,7 +5,7 @@ use crate::metastore::MetaStore;
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 use winfsp::filesystem::{
@@ -52,6 +52,52 @@ fn dir_usage(path: &str) -> u64 {
         }
     }
     total
+}
+
+fn human_size(bytes: u64) -> String {
+    const K: f64 = 1024.0;
+    let b = bytes as f64;
+    if b >= K * K * K {
+        format!("{:.1} GB", b / (K * K * K))
+    } else if b >= K * K {
+        format!("{:.1} MB", b / (K * K))
+    } else if b >= K {
+        format!("{:.1} KB", b / K)
+    } else {
+        format!("{} B", bytes)
+    }
+}
+
+/// 上传断点记录：文件名按远端路径哈希，内容是「已确认写入远端的字节数」。
+/// 放在缓存目录下的 _upload 子目录，和文件缓存分开，清理缓存时不会误伤。
+fn upload_state_path(cache_dir: &str, path: &str) -> std::path::PathBuf {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in path.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    std::path::Path::new(cache_dir)
+        .join("_upload")
+        .join(format!("{:016x}.state", h))
+}
+
+fn load_upload_offset(cache_dir: &str, path: &str) -> u64 {
+    std::fs::read_to_string(upload_state_path(cache_dir, path))
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+fn save_upload_offset(cache_dir: &str, path: &str, sent: u64) {
+    let p = upload_state_path(cache_dir, path);
+    if let Some(parent) = p.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(p, sent.to_string());
+}
+
+fn clear_upload_offset(cache_dir: &str, path: &str) {
+    let _ = std::fs::remove_file(upload_state_path(cache_dir, path));
 }
 
 /// 只算命中的本地缓存占用，绝不联网。
@@ -1143,8 +1189,59 @@ impl FileSystemContext for WebDavFs {
             self.invalidate_dir(&self.parent_of(&path));
         }
         if context.dirty.load(Ordering::SeqCst) {
-            if let Ok(data) = std::fs::read(self.cache.path_for(&path)) {
-                let _ = self.dav.put(&path, &data);
+            let cache_path = self.cache.path_for(&path);
+            match std::fs::metadata(&cache_path) {
+                Ok(meta) => {
+                    let total = meta.len();
+                    let name = Self::path_of(context);
+                    let name = name.rsplit('/').next().unwrap_or(&name).to_string();
+                    let task_id = crate::upload::global().begin(&name, &self.cfg.name, total);
+
+                    let offset = load_upload_offset(&self.cfg.cache_dir, &path);
+                    if offset > 0 && offset < total {
+                        crate::upload::global().seek(task_id, offset);
+                    }
+
+                    // 节流写断点：每 8 MB 记一次，避免每块都落盘
+                    const SAVE_EVERY: u64 = 8 * 1024 * 1024;
+                    let cache_dir = self.cfg.cache_dir.clone();
+                    let save_path = path.clone();
+                    let dav = self.dav.clone();
+                    let file_path = cache_path.clone();
+                    let result = dav.put_stream_safe(&path, &file_path, total, offset, move |sent| {
+                        crate::upload::global().progress(task_id, sent);
+                        if sent % SAVE_EVERY < 256 * 1024 {
+                            save_upload_offset(&cache_dir, &save_path, sent);
+                        }
+                    });
+
+                    let short_name = path.rsplit('/').next().unwrap_or(&path);
+                    match result {
+                        Ok(resumed) => {
+                            clear_upload_offset(&self.cfg.cache_dir, &path);
+                            crate::upload::global().finish(task_id, Ok(()));
+                            crate::tray::log(&format!(
+                                "上传完成 {}（{}，{}）",
+                                path,
+                                human_size(total),
+                                if resumed { "断点续传" } else { "完整上传" }
+                            ));
+                            crate::tray::notify(
+                                "上传完成",
+                                &format!("{}（{}）", short_name, human_size(total)),
+                                false,
+                            );
+                        }
+                        Err(e) => {
+                            crate::upload::global().finish(task_id, Err(e.clone()));
+                            crate::tray::log(&format!("上传失败 {}: {}", path, e));
+                            crate::tray::notify("上传失败", &format!("{}：{}", short_name, e), true);
+                        }
+                    }
+                }
+                Err(e) => {
+                    crate::tray::log(&format!("上传失败 {}：读不到本地缓存: {}", path, e));
+                }
             }
             context.dirty.store(false, Ordering::SeqCst);
         }

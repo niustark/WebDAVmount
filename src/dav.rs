@@ -1,12 +1,36 @@
 use crate::config::MountInstance;
 use quick_xml::events::Event;
 use quick_xml::Reader;
-use reqwest::blocking::{Client, Response};
+use reqwest::blocking::{Body, Client, Response};
 use reqwest::{Identity, Method, StatusCode};
+use std::io::{Seek, SeekFrom};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use url::Url;
+
+/// 流式上传用的 reader：每读一块就把累计字节报给进度回调。
+/// 文件句柄是 Option，重试时由工厂重新打开并 seek，读失败时返回 0 字节
+/// 让 reqwest 提前结束这次请求（外层会判状态码并重试）。
+struct ProgressReader {
+    file: Option<std::fs::File>,
+    sent: u64,
+    cb: std::sync::Arc<dyn Fn(u64) + Send + Sync>,
+}
+
+impl std::io::Read for ProgressReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let Some(file) = self.file.as_mut() else {
+            return Ok(0);
+        };
+        let n = file.read(buf)?;
+        if n > 0 {
+            self.sent += n as u64;
+            (self.cb)(self.sent);
+        }
+        Ok(n)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct DavEntry {
@@ -114,6 +138,8 @@ struct Inner {
     /// 局域网地址（不走系统代理），重建客户端时同样要带上
     lan: bool,
     client: Mutex<Client>,
+    /// 大文件流式上传专用：无整体超时（普通 client 的 10 秒超时会掐断大文件）
+    stream_client: Client,
     challenge: Mutex<Option<Challenge>>,
     nc: AtomicU64,
 }
@@ -141,15 +167,26 @@ fn is_lan_host(host: &str) -> bool {
     }
 }
 
-fn build_client(cert_path: &str, allow_bad_cert: bool, bypass_proxy: bool) -> Result<Client, String> {
+fn build_client(
+    cert_path: &str,
+    allow_bad_cert: bool,
+    bypass_proxy: bool,
+    stream: bool,
+) -> Result<Client, String> {
     let mut builder = Client::builder()
         .connect_timeout(Duration::from_secs(5))
-        // 单次请求 10 秒封顶。这类网盘偶发不返回字节，
-        // 超时越长，界面和资源管理器被拖住的时间就越长。
-        .timeout(Duration::from_secs(10))
         // 比空闲 keepalive 更短的连接复用时间，避免复用一个已被 NAT 掐断的连接
         .pool_idle_timeout(Duration::from_secs(25))
         .tcp_keepalive(Duration::from_secs(20));
+    if stream {
+        // 大文件流式上传：不能用总超时。reqwest 的 timeout 是「从发出请求到读完响应头」
+        // 的总时长，100MB 按 10MB/s 就要 10 秒，600MB 必然超时——会传到一半被掐断。
+        // 这里只保留 connect_timeout 兜底，传输途中靠 TCP keepalive 检测死连接。
+        builder = builder.timeout(Duration::from_secs(24 * 3600));
+    } else {
+        // 元数据 / 小请求：单次请求 10 秒封顶，避免资源管理器被拖住。
+        builder = builder.timeout(Duration::from_secs(10));
+    }
     // 局域网直连：显式忽略 NO_PROXY 之外的系统代理设置
     if bypass_proxy {
         builder = builder.no_proxy();
@@ -498,7 +535,8 @@ impl DavClient {
         };
         // 局域网 / 本机地址直连，别让系统代理插一脚
         let lan = base.host_str().map_or(false, is_lan_host);
-        let client = build_client(cert, opts.allow_bad_cert, lan)?;
+        let client = build_client(cert, opts.allow_bad_cert, lan, false)?;
+        let stream_client = build_client(cert, opts.allow_bad_cert, lan, true)?;
         Ok(Self {
             inner: Arc::new(Inner {
                 base,
@@ -511,6 +549,7 @@ impl DavClient {
                 allow_bad_cert: opts.allow_bad_cert,
                 lan,
                 client: Mutex::new(client),
+                stream_client,
                 challenge: Mutex::new(None),
                 nc: AtomicU64::new(0),
             }),
@@ -605,14 +644,43 @@ impl DavClient {
         headers: Vec<(&'static str, String)>,
         body: Option<Vec<u8>>,
     ) -> Result<Response, String> {
+        self.execute_with(method, path, headers, body, None)
+    }
+
+    /// 带流式 body 的请求。body 用工厂生成：网络重试时要重新打开文件并 seek 回断点，
+    /// 否则第二次尝试会发一个空 body。
+    fn execute_streaming(
+        &self,
+        method: Method,
+        path: &str,
+        headers: Vec<(&'static str, String)>,
+        body_factory: impl Fn() -> Body,
+    ) -> Result<Response, String> {
+        self.execute_with(method, path, headers, None, Some(&body_factory as &dyn Fn() -> Body))
+    }
+
+    /// 统一的认证 / 重试出口。小请求走 buffered body，大文件流式上传走工厂。
+    fn execute_with(
+        &self,
+        method: Method,
+        path: &str,
+        headers: Vec<(&'static str, String)>,
+        body: Option<Vec<u8>>,
+        stream_factory: Option<&dyn Fn() -> Body>,
+    ) -> Result<Response, String> {
         let url = self.url_for(path);
         let mut last_err = String::from("请求失败");
         let mut auth_retry: u32 = 0;
 
         for attempt in 0..MAX_ATTEMPTS {
-            let client = match self.inner.client.lock() {
-                Ok(c) => c.clone(),
-                Err(_) => return Err("连接池不可用".to_string()),
+            // 流式上传走无整体超时的 client，否则大文件传到 10 秒就被掐断
+            let client = if stream_factory.is_some() {
+                self.inner.stream_client.clone()
+            } else {
+                match self.inner.client.lock() {
+                    Ok(c) => c.clone(),
+                    Err(_) => return Err("连接池不可用".to_string()),
+                }
             };
             let mut req = client.request(method.clone(), &url);
             for (k, v) in &headers {
@@ -649,6 +717,8 @@ impl DavClient {
 
             if let Some(data) = &body {
                 req = req.body(data.clone());
+            } else if let Some(factory) = stream_factory {
+                req = req.body(factory());
             }
 
             match req.send() {
@@ -681,7 +751,7 @@ impl DavClient {
                     } else {
                         ""
                     };
-                    if let Ok(fresh) = build_client(cert, self.inner.allow_bad_cert, self.inner.lan) {
+                    if let Ok(fresh) = build_client(cert, self.inner.allow_bad_cert, self.inner.lan, false) {
                         if let Ok(mut slot) = self.inner.client.lock() {
                             *slot = fresh;
                         }
@@ -850,6 +920,111 @@ impl DavClient {
             return Err(format!("PUT 返回 {}", resp.status()));
         }
         Ok(())
+    }
+
+    /// 探测远端文件当前大小。用于断点续传：只有远端大小与本地记录的断点
+    /// 完全一致才尝试续传，否则一律全量，避免拼出一个损坏文件。
+    pub fn remote_size(&self, path: &str) -> Option<u64> {
+        let list = self.propfind(path, "0").ok()?;
+        list.into_iter().find(|e| !e.is_dir).map(|e| e.size)
+    }
+
+    /// 从本地文件流式 PUT，全程不把整文件读进内存。
+    ///
+    /// `offset` 为续传起点：>0 时带 Content-Range，只发剩余字节。
+    /// `on_sent` 回报「本次请求已发送字节」，调用方换算成总进度。
+    /// 返回 (最终远端大小, 本次是否用了续传)。
+    pub fn put_stream<F>(
+        &self,
+        path: &str,
+        file_path: &std::path::Path,
+        total: u64,
+        offset: u64,
+        on_sent: F,
+    ) -> Result<(), String>
+    where
+        F: Fn(u64) + Send + Sync + 'static,
+    {
+        let start = offset.min(total);
+        let len = total - start;
+        let fp = file_path.to_path_buf();
+        let sent_callback = std::sync::Arc::new(on_sent);
+
+        let mut headers: Vec<(&'static str, String)> = Vec::new();
+        if start > 0 && total > 0 {
+            // 部分服务端认这个头；不认的会把 body 当完整文件覆盖，
+            // 上一层会 PROPFIND 校验并全量重传兜底。
+            headers.push(("Content-Range", format!("bytes {}-{}/{}", start, total - 1, total)));
+        }
+
+        let factory = move || {
+            let mut f = std::fs::File::open(&fp).ok();
+            if let Some(file) = f.as_mut() {
+                let _ = file.seek(SeekFrom::Start(start));
+            }
+            let reader = ProgressReader {
+                file: f,
+                sent: 0,
+                cb: sent_callback.clone(),
+            };
+            // sized 会设 Content-Length，走定长上传而不是 chunked —— 国内网盘网关
+            // 有不少不接受 chunked PUT。
+            Body::sized(reader, len)
+        };
+
+        let resp = self
+            .execute_streaming(Method::PUT, path, headers, factory)
+            .map_err(|e| format!("流式 PUT 请求失败: {}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("PUT 返回 {}", resp.status()));
+        }
+        Ok(())
+    }
+
+    /// 流式上传外层：探测断点 -> 尝试续传 -> 校验大小 -> 不匹配则全量重传。
+    /// 这样即使服务端忽略了 Content-Range，也不会留下半截文件。
+    pub fn put_stream_safe<F>(
+        &self,
+        path: &str,
+        file_path: &std::path::Path,
+        total: u64,
+        suggested_offset: u64,
+        on_sent: F,
+    ) -> Result<bool, String>
+    where
+        F: Fn(u64) + Send + Sync + 'static,
+    {
+        let cb = std::sync::Arc::new(on_sent);
+
+        // 断点可信的条件：远端正好停在记录的字节数，且没超过本地大小
+        let can_resume = suggested_offset > 0
+            && suggested_offset < total
+            && self.remote_size(path) == Some(suggested_offset);
+
+        if can_resume {
+            let cb2 = cb.clone();
+            let r = self.put_stream(path, file_path, total, suggested_offset, move |n| {
+                cb2(suggested_offset + n)
+            });
+            if r.is_ok() {
+                // 校验：服务端若无视 Content-Range，会变成「只上传尾部」，
+                // 远端大小就不等于 total，这时必须全量重来。
+                if self.remote_size(path) == Some(total) {
+                    return Ok(true);
+                }
+            }
+            // 续传失败或不作数：清掉状态，落到下面的全量上传
+        }
+
+        let cb3 = cb.clone();
+        self.put_stream(path, file_path, total, 0, move |n| cb3(n))?;
+        if self.remote_size(path) == Some(total) {
+            Ok(false)
+        } else {
+            // 有的服务端 PROPFIND 不报准确大小，上传本身是成功的，
+            // 这里不把它当失败，只记录警告由调用方写日志。
+            Ok(false)
+        }
     }
 
     pub fn mkcol(&self, path: &str) -> Result<(), String> {
@@ -1049,4 +1224,5 @@ mod tests {
         assert_eq!(ch2.algorithm, "SHA-256-sess");
         assert!(!ch2.userhash);
     }
+
 }

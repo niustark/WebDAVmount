@@ -8,6 +8,7 @@ mod fs;
 mod metastore;
 mod tray;
 mod update;
+mod upload;
 
 use config::{
     available_drives, load_config, load_settings, save_config, save_settings, GlobalSettings,
@@ -456,8 +457,6 @@ struct App {
     card_errors: HashMap<String, (String, Instant)>,
     editing: Option<MountInstance>,
     show_editor: bool,
-    /// 「挂载盘设置」窗口打开时是否已记过位置日志
-    editor_logged: bool,
     new_item: bool,
 
     settings: GlobalSettings,
@@ -475,10 +474,13 @@ struct App {
     startup_frames: u32,
     /// 主题是否已经在主窗口套过一遍
     themed: bool,
-    /// 设置窗位置日志的节流计时（抓摆动用）
-    win_log_t: Instant,
-    /// 设置窗钉住的位置（打开第一帧算一次，之后不动）
+    /// 设置窗从打开起经过的帧数。第 1 帧 egui 还没量到真实尺寸，
+    /// 不能拿这一帧的位置去钉窗口，否则整窗会歪着显示。
+    editor_frames: u32,
+    /// 设置窗钉住的位置（量到真实尺寸后算一次，之后不动）
     editor_pos: Option<egui::Pos2>,
+    /// 钉位置时主窗口的逻辑尺寸，用来发现 DPI 变化导致的尺寸变化
+    editor_screen: Option<egui::Vec2>,
     /// 进程启动时刻：更新检查按「启动 10 秒后」触发，跟帧率无关
     started_at: Instant,
     /// 更新检查状态（工作线程写入，界面读取）
@@ -505,7 +507,6 @@ impl App {
             card_errors: HashMap::new(),
             editing: None,
             show_editor: false,
-            editor_logged: false,
             new_item: false,
 
             settings: load_settings(),
@@ -516,8 +517,9 @@ impl App {
             menu_open: false,
             startup_frames: 0,
             themed: false,
-            win_log_t: Instant::now(),
+            editor_frames: 0,
             editor_pos: None,
+            editor_screen: None,
             started_at: Instant::now(),
             update_shared: Arc::new(Mutex::new(UpdateState::Idle)),
             auto_checked: false,
@@ -570,6 +572,7 @@ impl App {
         inst.cache_dir = self.settings.cache_dir.clone();
         match start_instance(&inst) {
             Ok(mounted) => {
+                tray::log(&format!("挂载 {} 成功 -> {}:", inst.name, mounted.drive));
                 self.card_errors.remove(&inst.id);
                 // 空闲探活：45 秒一次 Depth:0 PROPFIND，断网后短间隔重试，
                 // 网络恢复即自动续上，不需要用户手动重挂
@@ -579,6 +582,7 @@ impl App {
                 self.running.insert(inst.id.clone(), mounted);
             }
             Err(e) => {
+                tray::log(&format!("挂载 {} 失败: {}", inst.name, e));
                 self.card_errors
                     .insert(inst.id.clone(), (format!("挂载失败: {}", e), Instant::now()));
             }
@@ -640,18 +644,26 @@ impl App {
             drives.sort_unstable();
         }
 
-        // 位置只在打开的第一帧算一次，之后用 fixed_pos 钉死。
-        // 之前用 anchor 每帧锚中心：窗口尺寸只要有一点点变化（内容多一行、
-        // 出现滚动条、下拉展开），居中的左上角就会跟着变，看着就是整窗左右摆。
+        // 位置分两步定：先 anchor 估，量到真实尺寸后再用 fixed_pos 钉死。
+        // 直接在第一帧把位置钉死会歪——那一帧 egui 还没量过这个窗口的大小，
+        // anchor 是按默认尺寸算的，估出来的左上角根本不是真正的居中点；
+        // 而第二次打开时 egui 已经记住了尺寸，所以看起来「再点一下就居中了」。
         let screen = ctx.screen_rect();
+        let screen_ok = screen.width() > 200.0 && screen.height() > 150.0;
+        // DPI 变化（把窗口拖到另一块缩放不同的显示器）会改主窗口的逻辑尺寸，
+        // 这时之前钉的位置就偏了，需要按新尺寸重新居中
+        let screen_moved = self.editor_screen.map_or(false, |s| s != screen.size());
+        if screen_moved && screen_ok {
+            self.editor_pos = None;
+        }
         let mut win = egui::Window::new("挂载盘设置")
             .collapsible(false)
             .resizable(false);
         win = match self.editor_pos {
             Some(p) => win.fixed_pos(p),
-            None if screen.width() > 200.0 && screen.height() > 150.0 => {
-                win.anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            }
+            // 尺寸还没量到之前先交给 anchor 每帧重算：尺寸一变位置跟着修正，
+            // 不会像 fixed_pos 那样把第一次估歪的坐标固定住
+            None if screen_ok => win.anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO),
             None => win,
         };
         let shown = win.show(ctx, |ui| {
@@ -909,41 +921,16 @@ impl App {
                 });
             });
 
-        // 打开这一刻记一条位置日志，方便核对是否真的居中（每次打开只记一条）
         if let Some(r) = shown {
-            // 第一帧把算好的位置钉住，之后不再重算
-            if self.editor_pos.is_none() {
-                self.editor_pos = Some(r.response.rect.min);
-            }
-            if !self.editor_logged {
-                self.editor_logged = true;
-                let rect = r.response.rect;
-                tray::log(&format!(
-                    "设置窗 x={:.0} y={:.0} w={:.0} h={:.0}｜主窗 w={:.0} h={:.0} 中心={:.0},{:.0}",
-                    rect.min.x,
-                    rect.min.y,
-                    rect.width(),
-                    rect.height(),
-                    screen.width(),
-                    screen.height(),
-                    rect.center().x,
-                    rect.center().y
-                ));
-            }
-            // 每 400ms 记一次窗口矩形，专门用来抓「来回摆动」到底变的是宽还是位置
-            if self.win_log_t.elapsed() >= std::time::Duration::from_millis(400) {
-                self.win_log_t = std::time::Instant::now();
-                let rect = r.response.rect;
-                let scr = ctx.screen_rect();
-                tray::log(&format!(
-                    "[win] x={:.1} y={:.1} w={:.1} h={:.1} screen={:.1}x{:.1}",
-                    rect.min.x,
-                    rect.min.y,
-                    rect.width(),
-                    rect.height(),
-                    scr.width(),
-                    scr.height()
-                ));
+            let rect = r.response.rect;
+            self.editor_frames = self.editor_frames.saturating_add(1);
+            // 第 1 帧的 rect 是按默认尺寸估的、不可信；从第 2 帧起才是真实尺寸，
+            // 这时才用「屏幕中心 - 半个窗口」算出精确居中点并钉住。
+            if self.editor_pos.is_none() && self.editor_frames >= 2 && screen_ok {
+                self.editor_pos = Some(screen.center() - rect.size() / 2.0);
+                self.editor_screen = Some(screen.size());
+                // 钉住的位置要立刻生效，补一帧重绘
+                ctx.request_repaint();
             }
         }
 
@@ -1225,6 +1212,69 @@ impl eframe::App for App {
                 ui.add_space(6.0);
             }
 
+            // 上传任务区：有上传才出现，显示进度条 / 速度 / 剩余时间
+            let uploads = crate::upload::global().snapshot();
+            if !uploads.is_empty() {
+                ui.add_space(2.0);
+                for task in &uploads {
+                    let frac = if task.total == 0 {
+                        0.0
+                    } else {
+                        (task.sent as f64 / task.total as f64) as f32
+                    };
+                    let (title_color, status_text) = match task.status {
+                        crate::upload::Status::Running => (
+                            egui::Color32::from_rgb(0x25, 0x63, 0xEB),
+                            format!(
+                                "{} / {}  ·  {}/s  ·  剩余 {}",
+                                human(task.sent),
+                                human(task.total),
+                                human(task.speed as u64),
+                                match task.eta_secs {
+                                    Some(s) if s < 3600 => format!("{}秒", s),
+                                    Some(s) => format!("{}分{}秒", s / 60, s % 60),
+                                    None => "计算中".to_string(),
+                                }
+                            ),
+                        ),
+                        crate::upload::Status::Done => (
+                            egui::Color32::from_rgb(0x12, 0xA1, 0x50),
+                            format!("已完成 · {}", human(task.total)),
+                        ),
+                        crate::upload::Status::Failed => (
+                            RED,
+                            format!("上传失败：{}", task.error),
+                        ),
+                    };
+                    egui::Frame::none()
+                        .fill(egui::Color32::from_rgb(0xF8, 0xFA, 0xFC))
+                        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(0xE2, 0xE8, 0xF0)))
+                        .rounding(6.0)
+                        .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(&task.name)
+                                        .size(14.0)
+                                        .strong()
+                                        .color(title_color),
+                                );
+                                ui.label(
+                                    egui::RichText::new(format!("→ {}", task.mount))
+                                        .size(12.0)
+                                        .color(UI_MUTED),
+                                );
+                            });
+                            let bar = egui::ProgressBar::new(frac)
+                                .show_percentage()
+                                .desired_height(10.0);
+                            ui.add(bar);
+                            ui.label(egui::RichText::new(&status_text).size(12.0).color(UI_MUTED));
+                        });
+                    ui.add_space(3.0);
+                }
+            }
+
             ui.separator();
 
             // 全局状态行已去掉，失败提示只在对应卡片 / 设置窗里短暂出现
@@ -1330,7 +1380,7 @@ impl eframe::App for App {
                     self.editing = self.instance(&id).cloned();
                     self.new_item = false;
                     self.show_editor = true;
-                    self.editor_logged = false;
+                    self.editor_frames = 0;
                     self.editor_pos = None;
                     self.editor_error = None;
                 }
@@ -1343,7 +1393,7 @@ impl eframe::App for App {
                     self.editing = Some(MountInstance::default());
                     self.new_item = true;
                     self.show_editor = true;
-                    self.editor_logged = false;
+                    self.editor_frames = 0;
                     self.editor_pos = None;
                     self.editor_error = None;
                 }
@@ -1365,8 +1415,9 @@ impl eframe::App for App {
         }
         self.about_ui(ctx);
 
-        // 托盘菜单在另一个线程里，主循环空闲时也要定期醒来看标记
-        ctx.request_repaint_after(Duration::from_millis(500));
+        // 有上传在跑时按 250ms 刷新，进度条和速度才跟得上；否则回到 500ms 省电
+        let repaint_ms = if crate::upload::global().has_running() { 250 } else { 500 };
+        ctx.request_repaint_after(Duration::from_millis(repaint_ms));
     }
 }
 
@@ -1461,8 +1512,13 @@ impl Drop for App {
 }
 
 /// 从注册表读取 WinFsp 安装目录，优先加载系统安装的 DLL。
-/// WinFsp 2.x 使用 SxS 设备名，必须从安装目录加载 DLL 才能正确拼接设备路径；
-/// 直接加载 exe 旁的副本会导致 FspFileSystemCreate 返回 STATUS_BAD_NETWORK_PATH。
+///
+/// 关键：WinFsp 的 DLL 会按**自己所在的最终路径**判断要不要带 SxS 后缀
+/// （路径里有 `\SxS\sxs.<标识>\` 就用 `\Device\WinFsp.Disk+<标识>`，否则用
+/// `\Device\WinFsp.Disk`）。系统里的驱动若是以普通服务方式加载的，设备名不带后缀，
+/// 此时加载解析到 SxS 目录的 `bin\winfsp-x64.dll` 会去打开不存在的设备，表现为
+/// FspFileSystemCreate 失败。所以优先从**不含 SxS 字样**的路径加载一份副本：
+/// 普通驱动能用；SxS 驱动会额外建 `\Device\WinFsp.Disk` 符号链接，同样能用。
 #[cfg(windows)]
 fn preload_system_winfsp() {
     use std::ffi::OsString;
@@ -1515,16 +1571,22 @@ fn preload_system_winfsp() {
         return;
     }
     let dir = OsString::from_wide(&buf[..len - 1]);
-    let path = std::path::PathBuf::from(dir)
-        .join("bin")
-        .join("winfsp-x64.dll");
-    let mut dll: Vec<u16> = path
-        .to_string_lossy()
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
-    unsafe {
-        load_library(dll.as_mut_ptr());
+    let base = std::path::PathBuf::from(dir);
+    let candidates = [
+        base.join("winfsp-x64.dll"),                        // WinFsp 根目录下的普通副本
+        config::install_root().join("winfsp-x64.dll"),      // 我们安装目录里的普通副本
+        base.join("bin").join("winfsp-x64.dll"),            // 兜底：原来的路径（可能解析到 SxS 目录）
+    ];
+    for path in candidates.iter().filter(|p| p.is_file()) {
+        let mut dll: Vec<u16> = path
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let module = unsafe { load_library(dll.as_mut_ptr()) };
+        if module != 0 {
+            return;
+        }
     }
 }
 
