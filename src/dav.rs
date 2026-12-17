@@ -797,13 +797,20 @@ impl DavClient {
             return Err(format!("PROPFIND 返回 {}", status));
         }
         let text = resp.text().map_err(|e| e.to_string())?;
-        Ok(self.parse_multistatus(&text))
+        self.parse_multistatus(&text)
     }
 
-    fn parse_multistatus(&self, text: &str) -> Vec<DavEntry> {
+    /// 解析 207 响应。必须严格：一条 response 都没有、或者 multistatus 没闭合
+    /// （连接中途被掐断、只收到半截 XML）都属于坏响应，要报错。
+    /// 以前这两种情况会当成「空目录」返回，再被写进本地缓存，
+    /// 结果就是删完文件后整个目录——甚至整个盘——都显示为空，重启也好不了。
+    fn parse_multistatus(&self, text: &str) -> Result<Vec<DavEntry>, String> {
         let mut reader = Reader::from_str(text);
         reader.config_mut().trim_text(true);
         let mut entries = Vec::new();
+        let mut responses = 0usize;
+        let mut closed = false;
+        let mut broken = false;
         let mut in_response = false;
         let mut href = String::new();
         let mut is_dir = false;
@@ -849,6 +856,7 @@ impl DavClient {
                 Ok(Event::End(e)) => {
                     let name = local_name(e.name().as_ref());
                     if name == "response" && in_response {
+                        responses += 1;
                         let path = self.href_to_path(&href);
                         // 根目录（path 为空）本身就是这一层，不放进列表
                         if !path.is_empty() {
@@ -863,14 +871,27 @@ impl DavClient {
                         }
                         in_response = false;
                     }
+                    if name == "multistatus" {
+                        closed = true;
+                    }
                     tag.clear();
                 }
                 Ok(Event::Eof) => break,
-                Err(_) => break,
+                Err(_) => {
+                    broken = true;
+                    break;
+                }
                 _ => {}
             }
         }
-        entries
+
+        if broken || !closed {
+            return Err("PROPFIND 响应不完整（XML 被截断）".to_string());
+        }
+        if responses == 0 {
+            return Err("PROPFIND 响应里没有任何条目".to_string());
+        }
+        Ok(entries)
     }
 
     pub fn get(&self, path: &str) -> Result<Vec<u8>, String> {
@@ -1041,10 +1062,13 @@ impl DavClient {
         let resp = self
             .execute(Method::DELETE, path, Vec::new(), None)
             .map_err(|e| format!("DELETE 请求失败: {}", e))?;
-        if !resp.status().is_success() {
-            return Err(format!("DELETE 返回 {}", resp.status()));
+        let status = resp.status();
+        // 404 说明服务端本来就没有了：对调用方来说和删成功一样，
+        // 别把「重复删除」报成失败，否则托盘一直提示删不掉。
+        if status.is_success() || status == StatusCode::NOT_FOUND {
+            return Ok(());
         }
-        Ok(())
+        Err(format!("DELETE 返回 {}", status))
     }
 
     /// 重命名 / 移动：服务端 MOVE，客户端不用把文件拉下来再传一遍。

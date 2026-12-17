@@ -1,7 +1,7 @@
 !define PRODUCT_NAME "WebDavMount"
-!define PRODUCT_VERSION "0.1.3"
-; вюцФсК©╙й╪╡к╣╔юОотй╬╣дцШвжё╗ЁлпР╠╬лЕхт╫п WebDavMount.exeё╘
-!define SHORTCUT_NAME "WebDAV╧ртьел"
+!define PRODUCT_VERSION "0.1.4"
+; О©╫О©╫О©╫О©╫О©╫К©╙й╪О©╫к╣О©╫О©╫О©╫О©╫О©╫й╬О©╫О©╫О©╫О©╫О©╫жёО©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫т╫О©╫ WebDavMount.exeО©╫О©╫
+!define SHORTCUT_NAME "WebDAVО©╫О©╫О©╫О©╫О©╫О©╫"
 !define DEFAULT_INSTDIR "D:\Program Files\WebDavMount"
 
 !include "MUI2.nsh"
@@ -11,7 +11,7 @@
 !define MUI_UNICON "app.ico"
 
 Name "${PRODUCT_NAME}"
-OutFile "WebDAV╧ртьел_v0.1.3_Setup.exe"
+OutFile "WebDAVО©╫О©╫О©╫О©╫О©╫О©╫_v0.1.3_Setup.exe"
 InstallDir "${DEFAULT_INSTDIR}"
 InstallDirRegKey HKCU "Software\WebDavMount" "InstallPath"
 RequestExecutionLevel admin
@@ -21,46 +21,46 @@ RequestExecutionLevel admin
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 
-; п╤тьрЁюО╪гв║сц╩╖╣дя║тЯё╨1 = ╠ёаТсц╩╖йЩ╬щё╛0 = мЙх╚гЕ©у
+; п╤О©╫О©╫рЁО©╫О©╫О©╫в║О©╫ц╩О©╫О©╫О©╫я║О©╫О©╫1 = О©╫О©╫О©╫О©╫О©╫ц╩О©╫О©╫О©╫О©╫щёО©╫0 = О©╫О©╫х╚О©╫О©╫О©╫
 Var KeepData
-; п╤тьрЁа╫╦Жи╚©И╣д╬Д╠З║ёсц╤юа╒╠Да©╤Ь╡╩йг $R0-$R9ё╨MUI ╣дрЁцФ╢ЗбК╩А╦╡╦г R ╪д╢ФфВё╛
-; ╩ь╣ВюО╤а╣╫╬иж╣╬м╩А╟яяуи╚╦д╣╫нчп╖╬Д╠Зио║ё
+; п╤О©╫О©╫рЁО©╫О©╫О©╫О©╫и╚О©╫О©╫д╬О©╫О©╫О©╫О©╫О©╫ц╤О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫ $R0-$R9О©╫О©╫MUI О©╫О©╫рЁО©╫О©╫О©╫О©╫О©╫А╦╡О©╫О©╫ R О©╫д╢О©╫О©╫О©╫О©╫О©╫
+; О©╫ь╣О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫ж╣О©╫м╩О©╫О©╫О©╫О©╫и╚О©╫д╣О©╫О©╫О©╫п╖О©╫О©╫О©╫О©╫о║О©╫
 Var OptYes
 Var OptNo
 Var Hint
-; WinFsp ╪Л╡Бсцвт╤╗рЕ╠Да©ё╗R ╪д╢ФфВ╩А╠╩ MUI рЁцФ╦╡╦гё╛╡╩дэ©Г╨╞йЩрюю╣ё╘
+; WinFsp О©╫О©╫О©╫О©╫О©╫О©╫т╤О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫R О©╫д╢О©╫О©╫О©╫О©╫А╠╩ MUI рЁО©╫Ф╦╡О©╫гёО©╫О©╫О©╫О©╫э©Г╨╞О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫
 Var WfDll
 Var WfVerMS
 Var WfRecent
 
-; п╤ть╫ГцФсцвт╤╗рЕрЁлФ╢Зо╣мЁх╥хо©Рё╛уБяЫ"╠ёаТ/гЕ©у"а╫╦Ж╟╢е╔╣днд╟╦╨меДи╚╤╪дэвт╪╨╤╗
+; п╤О©╫ь╫О©╫О©╫О©╫О©╫О©╫О©╫т╤О©╫О©╫О©╫рЁО©╫О©╫О©╫о╣мЁх╥О©╫о©О©╫О©╫О©╫О©╫О©╫"О©╫О©╫О©╫О©╫/О©╫О©╫О©╫"О©╫О©╫О©╫О©╫О©╫О©╫е╔О©╫О©╫О©╫д╟О©╫О©╫О©╫О©╫О©╫и╚О©╫О©╫О©╫О©╫О©╫т╪О©╫О©╫О©╫
 UninstPage custom un.OptionsPage un.OptionsPageLeave
 !insertmacro MUI_UNPAGE_INSTFILES
 
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
-Section "жВЁлпРнд╪Ч"
-    ; ЁлпР╠╬лЕсК winfsp-x64.dll ╤╪╥етз╟╡в╟╦Ыд©б╪ё╗фум╗б╥╬╤ё╘ё╛╡╩тылв SxS\sxs.<╠Йй╤>\bin║ё
-    ; WinFsp ╣д DLL ╟╢втиМб╥╬╤еп╤ойг╥Я╢Ь SxS ╨Св╨ё╨б╥╬╤юО╨╛ `\SxS\sxs.<╠Йй╤>\` ╡е╩Ах╔а╛
-    ; SxS гЩ╤╞й╣юЩ `WinFsp+<╠Йй╤>`ё╩фум╗б╥╬╤обвъ╩Ы╢║гЩ╤╞╥ЧнЯ `WinFsp`ё╗иХ╠╦цШнч╨Св╨ё╘║ё
-    ; уБяЫ╪╢й╧ SxS гЩ╤╞й╣юЩкП╩╣/н╢в╒╡Аё╛ЁлпРр╡дэсцо╣мЁ╩Ы╢║гЩ╤╞уЩЁё╧рть║ё
+Section "О©╫О©╫О©╫О©╫О©╫О©╫О©╫д╪О©╫"
+    ; О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫ winfsp-x64.dll О©╫О©╫О©╫О©╫О©╫з╟О©╫в╟О©╫О©╫д©б╪О©╫О©╫О©╫О©╫м╗б╥О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫ SxS\sxs.<О©╫О©╫й╤>\binО©╫О©╫
+    ; WinFsp О©╫О©╫ DLL О©╫О©╫О©╫О©╫О©╫О©╫б╥О©╫О©╫О©╫п╤О©╫О©╫г╥О©╫О©╫ SxS О©╫О©╫в╨О©╫О©╫б╥О©╫О©╫О©╫О╨╛ `\SxS\sxs.<О©╫О©╫й╤>\` О©╫е╩О©╫х╔О©╫О©╫
+    ; SxS О©╫О©╫О©╫О©╫й╣О©╫О©╫ `WinFsp+<О©╫О©╫й╤>`О©╫О©╫О©╫О©╫м╗б╥О©╫О©╫О©╫О©╫О©╫ъ╩О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫ `WinFsp`О©╫О©╫О©╫Х╠╦О©╫О©╫О©╫ч╨О©╫в╨О©╫О©╫О©╫О©╫
+    ; О©╫О©╫О©╫О©╫О©╫О©╫й╧ SxS О©╫О©╫О©╫О©╫й╣О©╫О©╫О©╫О©╫/н╢в╒О©╫Аё╛О©╫О©╫О©╫О©╫р╡О©╫О©╫О©╫О©╫о╣мЁО©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫ь║О©╫
     SetOutPath "$INSTDIR"
     File "WebDavMount.exe"
     File "WebDavMount.ico"
     File "winfsp-x64.dll"
-    ; WinFsp гЩ╤╞ткппй╠╟╡в╟╟Эё╨╦и╬╩╩ЗфВио╪Л╡Б╡╩╣╫ряв╟ WinFsp й╠ё╛сиоб╥╫аВЁл╬╡д╛╟╡в╟кЭ║ё
-    ; ╠ьпКкФ╟Эйм╥её╛╥ЯтРн╢в╟ WinFsp ╣д╣Гдтв╟ио╠╬ЁлпРр╡╧р╡╩иоел║ё
+    ; WinFsp О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫й╠О©╫О©╫в╟О©╫О©╫О©╫О©╫О©╫и╬О©╫О©╫О©╫О©╫О©╫О©╫о╪О©╫Б╡╩О©╫О©╫О©╫О©╫в╟ WinFsp й╠О©╫О©╫О©╫О©╫О©╫б╥О©╫О©╫О©╫О©╫л╬О©╫д╛О©╫О©╫в╟О©╫О©╫О©╫О©╫
+    ; О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫м╥еёО©╫О©╫О©╫О©╫О©╫н╢в╟ WinFsp О©╫д╣О©╫О©╫О©╫в╟О©╫о╠О©╫О©╫О©╫О©╫О©╫р╡О©╫р╡О©╫О©╫О©╫О©╫л║О©╫
     File "WinFsp-x64.msi"
 
-    ; гЕюМтГфз╟Ф╠╬реаТ╣д SxS всд©б╪сК╦Ыд©б╪╬и╠Бф╫нд╪Чё╛╠эцБЁЖожа╫╥щ©иж╢ппнд╪Ч
+    ; О©╫О©╫О©╫О©╫О©╫О©╫О©╫з╟Ф╠╬О©╫О©╫О©╫О©╫О©╫О©╫ SxS О©╫О©╫д©б╪О©╫О©╫О©╫д©б╪О©╫и╠О©╫ф╫О©╫д╪О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫щ©О©╫ж╢О©╫О©╫О©╫д╪О©╫
     Delete "$INSTDIR\WebDavClient.exe"
     Delete "$INSTDIR\winfsp-x64.sys"
     RMDir /r "$INSTDIR\SxS"
     CreateDirectory "$INSTDIR\Cache"
 
-    ; ио╢нп╤тьхТя║тЯ╠ёаТйЩ╬щё╛уБюО╟яеДжц╨м╩╨╢Ф╟А╩ь╟╡в╟д©б╪
+    ; О©╫о╢О©╫п╤О©╫О©╫О©╫О©╫я║О©╫О©╫О©╫О©╫О©╫О©╫О©╫щёО©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫ц╨м╩О©╫О©╫О©╫О©╫ь╟О©╫в╟д©б╪
     ${GetParent} "$INSTDIR" $R2
-    StrCpy $R3 "$R2\WebDavMount-сц╩╖йЩ╬щ"
+    StrCpy $R3 "$R2\WebDavMount-О©╫ц╩О©╫О©╫О©╫О©╫О©╫"
     ${If} ${FileExists} "$R3\config.json"
         ${If} ${FileExists} "$INSTDIR\config.json"
             Delete "$INSTDIR\config.json"
@@ -85,9 +85,9 @@ Section "жВЁлпРнд╪Ч"
     ${EndIf}
     RMDir "$R3"
 
-    ; ---- ╪Л╡Бряв╟ WinFspё╨в╒╡А╠М InstallDir сеохё╗╪Фхщвт╤╗рЕ╟╡в╟д©б╪ё╘ё╛д╛ход©б╪╤╣╣в ----
+    ; ---- О©╫О©╫О©╫О©╫О©╫в╟ WinFspО©╫О©╫в╒О©╫О©╫О©╫ InstallDir О©╫О©╫О©╫хёО©╫О©╫О©╫О©╫О©╫О©╫т╤О©╫О©╫Е╟╡в╟д©б╪О©╫О©╫О©╫О©╫д╛О©╫О©╫д©б╪О©╫О©╫О©╫О©╫ ----
     StrCpy $WfDll ""
-    ; 32 н╩ NSIS тз 64 н╩о╣мЁ╤а HKLM\SOFTWARE ╩А╠╩жь╤╗оР╣╫ WOW6432Nodeё╛а╫╦Ж╪Э╤╪йтр╩╠И
+    ; 32 н╩ NSIS О©╫О©╫ 64 н╩о╣мЁО©╫О©╫ HKLM\SOFTWARE О©╫А╠╩О©╫ь╤О©╫О©╫О©╫ WOW6432NodeО©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫р╩О©╫О©╫
     ReadRegStr $R3 HKLM "SOFTWARE\WOW6432Node\WinFsp" "InstallDir"
     ${If} $R3 == ""
         ReadRegStr $R3 HKLM "SOFTWARE\WinFsp" "InstallDir"
@@ -105,34 +105,34 @@ Section "жВЁлпРнд╪Ч"
         ${EndIf}
     ${EndIf}
 
-    ; ряур╣╫ dllё╨╤а╟Ф╠╬ё╛╣мсз╩Ыоъ 2.2 йсн╙╧Щ╬иё╛хтвъкФ╟Э msi иЩ╪╤ё╩╤а╡╩╣╫╟Ф╠╬ё╗кП╩╣/╥г dllё╘р╡╟╢х╠й╖╢╕юМ
+    ; О©╫О©╫О©╫р╣О©╫ dllО©╫О©╫О©╫О©╫О©╫Ф╠╬О©╫О©╫О©╫О©╫О©╫з╩О©╫О©╫О©╫ 2.2 О©╫О©╫н╙О©╫О©╫О©╫иёО©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫ msi О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫Ф╠╬О©╫О©╫О©╫О©╫/О©╫О©╫ dllО©╫О©╫р╡О©╫О©╫х╠й╖О©╫О©╫О©╫О©╫
     ${If} $WfDll != ""
         GetDLLVersion "$WfDll" $WfVerMS $R4
         IfErrors WfNeedInstall
         Call WfIsRecent
         ${If} $WfRecent = 1
-            DetailPrint "ря╪Л╡Б╣╫©исц╣д WinFspё╛лЬ╧ЩкФ╟ЭгЩ╤╞╟╡в╟"
+            DetailPrint "О©╫я╪О©╫Б╣╫О©╫О©╫О©╫ц╣О©╫ WinFspО©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫в╟"
             Goto SkipWinFsp
         ${EndIf}
-        DetailPrint "╪Л╡Б╣╫╬и╟Ф WinFspё╛╫╚сикФ╟Э╟╡в╟╟ЭиЩ╪╤"
+        DetailPrint "О©╫О©╫Б╣╫О©╫и╟О©╫ WinFspО©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫в╟О©╫О©╫О©╫О©╫О©╫О©╫"
     ${EndIf}
 
 WfNeedInstall:
     ${If} ${FileExists} "$INSTDIR\WinFsp-x64.msi"
-        DetailPrint "уЩтз╟╡в╟/иЩ╪╤ WinFsp ткппй╠..."
+        DetailPrint "О©╫О©╫О©╫з╟О©╫в╟/О©╫О©╫О©╫О©╫ WinFsp О©╫О©╫О©╫О©╫й╠..."
         ExecWait 'msiexec /i "$INSTDIR\WinFsp-x64.msi" /passive /norestart' $R2
-        DetailPrint "WinFsp ╟╡в╟╥╣╩ьбК: $R2"
-        ; 0 = Ёи╧╕ё╩3010 = Ёи╧╕╣╚пХр╙жьфТ║ёфДсЮ╥╣╩ьбКйсн╙╟╡в╟й╖╟эё╛цВх╥лАй╬сц╩╖йж╤╞в╟гЩ╤╞ё╛
-        ; ╠эцБ╬╡д╛й╖╟э╨Ссц╩╖ртн╙ЁлпР╠╬иМ╩╣ак║╒╧ртьй╠╠╗©╢╡╩╤╝╣д╢МнСбК║ё
+        DetailPrint "WinFsp О©╫О©╫в╟О©╫О©╫О©╫О©╫О©╫О©╫: $R2"
+        ; 0 = О©╫и╧О©╫О©╫О©╫3010 = О©╫и╧О©╫О©╫О©╫О©╫О©╫р╙О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫Ю╥╣О©╫О©╫О©╫О©╫О©╫О©╫н╙О©╫О©╫в╟й╖О©╫эёО©╫О©╫О©╫х╥О©╫О©╫й╬О©╫ц╩О©╫О©╫ж╤О©╫в╟О©╫О©╫О©╫О©╫О©╫О©╫
+        ; О©╫О©╫О©╫Б╬╡д╛й╖О©╫э╨О©╫О©╫ц╩О©╫О©╫О©╫н╙О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫к║О©╫О©╫О©╫О©╫О©╫й╠О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫д╢О©╫О©╫О©╫О©╫К║ё
         ${If} $R2 = 0
-            DetailPrint "WinFsp ткппй╠╟╡в╟Ёи╧╕"
+            DetailPrint "WinFsp О©╫О©╫О©╫О©╫й╠О©╫О©╫в╟О©╫и╧О©╫"
         ${ElseIf} $R2 = 3010
-            DetailPrint "WinFsp ткппй╠╟╡в╟Ёи╧╕ё╛╫╗рИжьфТ╣Гдт╨Сты╧рть"
+            DetailPrint "WinFsp О©╫О©╫О©╫О©╫й╠О©╫О©╫в╟О©╫и╧О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫т╨О©╫О©╫ы╧О©╫О©╫О©╫"
         ${Else}
-            MessageBox MB_ICONEXCLAMATION|MB_OK "WinFsp гЩ╤╞╟╡в╟й╖╟эё╗╥╣╩ьбК $R2ё╘║ё$\n$\nЁё╪Шт╜рРё╨╬и╟Ф WinFsp хттзткппё╛╩Р╢Фтз╟╡в╟╡паТ║ё$\nгКохтз║╦с╕сц╨м╧╕дэ║╧жпп╤ть╬и╟Ф WinFsp║╒жьфТ╣Гдт╨Стыжьйтё╩$\nр╡©ийж╤╞╟╡в╟╠╬д©б╪об╣д WinFsp-x64.msi║ё"
+            MessageBox MB_ICONEXCLAMATION|MB_OK "WinFsp О©╫О©╫О©╫О©╫О©╫О©╫в╟й╖О©╫эёО©╫О©╫О©╫О©╫О©╫О©╫О©╫ $R2О©╫О©╫О©╫О©╫$\n$\nО©╫О©╫О©╫О©╫т╜О©╫Рё╨╬и╟О©╫ WinFsp О©╫О©╫О©╫О©╫О©╫О©╫О©╫пёО©╫О©╫О©╫О©╫О©╫з╟О©╫в╟О©╫О©╫О©╫О©╫О©╫О©╫$\nО©╫О©╫О©╫О©╫О©╫з║О©╫с╕О©╫ц╨м╧О©╫О©╫э║О©╫О©╫О©╫п╤О©╫ь╬и╟О©╫ WinFspО©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫т╨О©╫О©╫О©╫О©╫О©╫О©╫тёО©╫$\nр╡О©╫О©╫О©╫ж╤О©╫О©╫О©╫в╟О©╫О©╫д©б╪О©╫б╣О©╫ WinFsp-x64.msiО©╫О©╫"
         ${EndIf}
     ${Else}
-        DetailPrint "н╢╪Л╡Б╣╫ WinFspё╛гр╟╡в╟╟Эн╢╦╫╢Ь MSIё╛гКйж╤╞╟╡в╟ WinFsp"
+        DetailPrint "н╢О©╫О©╫Б╣╫ WinFspО©╫О©╫О©╫р╟О©╫в╟О©╫О©╫н╢О©╫О©╫О©╫О©╫ MSIО©╫О©╫О©╫О©╫О©╫ж╤О©╫О©╫О©╫в╟ WinFsp"
     ${EndIf}
 
 SkipWinFsp:
@@ -146,20 +146,20 @@ SkipWinFsp:
     WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\WebDavMount" "UninstallString" "$INSTDIR\uninstall.exe"
 SectionEnd
 
-Section "п╤тьЁлпР"
+Section "п╤О©╫ьЁО©╫О©╫О©╫"
     WriteUninstaller "$INSTDIR\uninstall.exe"
-    ; ©╙й╪╡к╣╔юО╥ер╩╦Жп╤тьхК©зё╛╦ЗжВЁлпРм╪╠Й╥етзр╩фП
-    CreateShortCut "$SMPROGRAMS\${PRODUCT_NAME}\п╤ть ${SHORTCUT_NAME}.lnk" "$INSTDIR\uninstall.exe" "" "$INSTDIR\uninstall.exe" 0
+    ; О©╫О©╫й╪О©╫к╣О©╫О©╫О©╫О©╫р╩О©╫О©╫п╤О©╫О©╫О©╫О©╫зёО©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫м╪О©╫О©╫О©╫О©╫О©╫р╩О©╫О©╫
+    CreateShortCut "$SMPROGRAMS\${PRODUCT_NAME}\п╤О©╫О©╫ ${SHORTCUT_NAME}.lnk" "$INSTDIR\uninstall.exe" "" "$INSTDIR\uninstall.exe" 0
 SectionEnd
 
 Section "Uninstall"
-    ; ╠ёаТд©б╪╥етз╟╡в╟д©б╪╣дм╛р╩╡Цё╛╡╩кФ RMDir р╩фПи╬╣Т
+    ; О©╫О©╫О©╫О©╫д©б╪О©╫О©╫О©╫з╟О©╫в╟д©б╪О©╫О©╫м╛р╩О©╫Цё╛О©╫О©╫О©╫О©╫ RMDir р╩О©╫О©╫и╬О©╫О©╫
     ${GetParent} "$INSTDIR" $R0
-    StrCpy $R1 "$R0\WebDavMount-сц╩╖йЩ╬щ"
+    StrCpy $R1 "$R0\WebDavMount-О©╫ц╩О©╫О©╫О©╫О©╫О©╫"
 
-    ; я║тЯтзп╤тьрЁцФюОмЙЁиё╩╬╡д╛п╤ть╡╩╫ЬрЁцФё╛$KeepData н╙©уй╠╟╢╠ёаТ╢╕юМё╛╠эцБ╫е╠╬нСи╬║ё
+    ; я║О©╫О©╫О©╫О©╫п╤О©╫О©╫рЁО©╫О©╫О©╫О©╫О©╫О©╫иёО©╫О©╫О©╫д╛п╤О©╫ь╡О©╫О©╫О©╫рЁО©╫Фё╛$KeepData н╙О©╫О©╫й╠О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫е╠О©╫О©╫О©╫и╬О©╫О©╫
     ${If} $KeepData != "0"
-        DetailPrint "╠ёаТсц╩╖еДжц╨м╩╨╢Ф╣╫ $R1"
+        DetailPrint "О©╫О©╫О©╫О©╫О©╫ц╩О©╫О©╫О©╫О©╫ц╨м╩О©╫О©╫Ф╣╫ $R1"
         CreateDirectory "$R1"
         IfFileExists "$INSTDIR\config.json" 0 +2
             Rename "$INSTDIR\config.json" "$R1\config.json"
@@ -170,34 +170,34 @@ Section "Uninstall"
         IfFileExists "$INSTDIR\Cache" 0 +2
             Rename "$INSTDIR\Cache" "$R1\Cache"
     ${Else}
-        DetailPrint "ряя║тЯмЙх╚гЕ©уё╨и╬ЁЩеДжц║╒цэбК╨м╩╨╢Ф"
+        DetailPrint "О©╫О©╫я║О©╫О©╫О©╫О©╫х╚О©╫О©╫уёО©╫и╬О©╫О©╫О©╫О©╫О©╫ц║О©╫О©╫О©╫О©╫О©╫м╩О©╫О©╫О©╫"
         RMDir /r "$R1"
     ${EndIf}
 
     Delete "$DESKTOP\${SHORTCUT_NAME}.lnk"
     Delete "$DESKTOP\${PRODUCT_NAME}.lnk"
     Delete "$SMPROGRAMS\${PRODUCT_NAME}\${SHORTCUT_NAME}.lnk"
-    Delete "$SMPROGRAMS\${PRODUCT_NAME}\п╤ть ${SHORTCUT_NAME}.lnk"
+    Delete "$SMPROGRAMS\${PRODUCT_NAME}\п╤О©╫О©╫ ${SHORTCUT_NAME}.lnk"
     RMDir "$SMPROGRAMS\${PRODUCT_NAME}"
     RMDir /r "$INSTDIR"
     DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\WebDavMount"
     DeleteRegKey HKCU "Software\WebDavMount"
 SectionEnd
 
-; ---------------- п╤тьрЁё╨йгё╗╠ёаТсц╩╖йЩ╬щё╘ / ╥Яё╗мЙх╚гЕ©уё╘ ----------------
-; а╫╦Жя║оНвЖЁиуШлУи╚©Иё╛╣Ц╩В╨Ст╜╣ья╧иНр╩╣╣ё╛мёр╩обтыг╟╫Ь║ё
-;   ╠ёаТ = гЁю╤╣в + ю╤вж   #ECF5FF / #409EFF   ╟╢об #C9E0FF / #1668C8
-;   гЕ©у = и╨╨В╨Л╣в + ╟ввж #F56C6C / #FFFFFF   ╟╢об #D94A4A / #FFFFFF
-; хЩ╦Ж©сё╨SetCtlColors тз╠╬╩З NSIS 3.13 ╟╢ 0xRRGGBB ╫БнЖё╩
-; ╦ди╚╨С╫ГцФоъЁлтз Sleep юО╡╩еэоШо╒я╜╩╥ё╛жь╩Фр╙вт╪╨ю╢ё╨WM_SETTEXT ╢╔╥╒й╖п╖ + WM_PAINT а╒©л╩╜ё╩
-; ╬Д╠Зр╙╥етзвт╤╗рЕх╚╬ж╠Да©юОё╛MUI ╩А╦╡╦г $R0-$R9║ё
+; ---------------- п╤О©╫О©╫рЁО©╫О©╫О©╫гёО©╫О©╫О©╫О©╫О©╫О©╫ц╩О©╫О©╫О©╫О©╫щёО©╫ / О©╫О©╫О©╫О©╫х╚О©╫О©╫уёО©╫ ----------------
+; О©╫О©╫О©╫О©╫я║О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫и╚О©╫Иё╛О©╫О©╫О©╫О©╫О©╫т╜О©╫О©╫я╧О©╫О©╫р╩О©╫О©╫О©╫О©╫мёр╩О©╫О©╫О©╫О©╫г╟О©╫О©╫О©╫О©╫
+;   О©╫О©╫О©╫О©╫ = гЁО©╫О©╫О©╫О©╫ + О©╫О©╫О©╫О©╫   #ECF5FF / #409EFF   О©╫О©╫О©╫О©╫ #C9E0FF / #1668C8
+;   О©╫О©╫О©╫ = и╨О©╫О©╫О©╫О©╫О©╫ + О©╫О©╫О©╫О©╫ #F56C6C / #FFFFFF   О©╫О©╫О©╫О©╫ #D94A4A / #FFFFFF
+; О©╫О©╫О©╫О©╫О©╫сёО©╫SetCtlColors О©╫з╠О©╫О©╫О©╫ NSIS 3.13 О©╫О©╫ 0xRRGGBB О©╫О©╫О©╫О©╫О©╫О©╫
+; О©╫О©╫и╚О©╫О©╫О©╫О©╫О©╫О©╫ъЁО©╫О©╫О©╫ Sleep О©╫О╡╩О©╫О©╫О©╫О©╫о╒я╜О©╫О©╫О©╫О©╫О©╫ь╩О©╫р╙О©╫т╪О©╫О©╫О©╫О©╫О©╫WM_SETTEXT О©╫О©╫О©╫О©╫й╖п╖ + WM_PAINT О©╫О©╫О©╫л╩О©╫О©╫О©╫
+; О©╫О©╫О©╫р╙О©╫О©╫О©╫О©╫О©╫т╤О©╫О©╫О©╫х╚О©╫ж╠О©╫О©╫О©╫О©╫Оё╛MUI О©╫А╦╡О©╫О©╫ $R0-$R9О©╫О©╫
 !define OPT_BAR_STYLE "${DEFAULT_STYLES}|${WS_TABSTOP}|${SS_NOTIFY}|${SS_CENTER}|${SS_CENTERIMAGE}|${WS_BORDER}"
 
 Function un.OptionsPage
     ${GetParent} "$INSTDIR" $R0
-    StrCpy $R1 "$R0\WebDavMount-сц╩╖йЩ╬щ"
+    StrCpy $R1 "$R0\WebDavMount-О©╫ц╩О©╫О©╫О©╫О©╫О©╫"
 
-    !insertmacro MUI_HEADER_TEXT "п╤ть WebDAV╧ртьел" "гКя║тЯйг╥Я╠ёаТеДжцсК╩╨╢Ф"
+    !insertmacro MUI_HEADER_TEXT "п╤О©╫О©╫ WebDAVО©╫О©╫О©╫О©╫О©╫О©╫" "О©╫О©╫я║О©╫О©╫О©╫г╥О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫К╩╨О©╫О©╫"
 
     nsDialogs::Create 1018
     Pop $0
@@ -207,23 +207,23 @@ Function un.OptionsPage
 
     CreateFont $8 "Microsoft YaHei UI" 10 400
 
-    ${NSD_CreateLabel} 0 0 100% 36u "ЁлпР╠╬лЕ╩А╠╩и╬ЁЩ║ё╧ртьеДжц║╒ря╠ё╢Ф╣дцэбК╨м╩╨╢Ф©ирт╠ёаТ╣╫ё╨$\r$\n$R1$\r$\nоб╢нжьпб╟╡в╟й╠╩Авт╤╞╩ж╦╢║ё"
+    ${NSD_CreateLabel} 0 0 100% 36u "О©╫О©╫О©╫О©╫О©╫О©╫А╠╩и╬О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫ц║О©╫О©╫я╠О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫м╩О©╫О©╫О©╫О©╫О©╫т╠О©╫О©╫О©╫О©╫О©╫О©╫О©╫$\r$\n$R1$\r$\nО©╫б╢О©╫О©╫О©╫О©╫б╟О©╫в╟й╠О©╫О©╫О©╫т╤О©╫О©╫ж╦О©╫О©╫О©╫"
     Pop $1
     SendMessage $1 ${WM_SETFONT} $8 1
 
-    nsDialogs::CreateControl "STATIC" "${OPT_BAR_STYLE}" 0 0 46u 143u 26u "йгё╗╠ёаТсц╩╖йЩ╬щё╘"
+    nsDialogs::CreateControl "STATIC" "${OPT_BAR_STYLE}" 0 0 46u 143u 26u "О©╫гёО©╫О©╫О©╫О©╫О©╫О©╫ц╩О©╫О©╫О©╫О©╫щёО©╫"
     Pop $2
     SendMessage $2 ${WM_SETFONT} $8 1
     SetCtlColors $2 0x409EFF 0xECF5FF
     StrCpy $OptYes $2
 
-    nsDialogs::CreateControl "STATIC" "${OPT_BAR_STYLE}" 0 152u 46u 145u 26u "╥Яё╗мЙх╚гЕ©уё╘"
+    nsDialogs::CreateControl "STATIC" "${OPT_BAR_STYLE}" 0 152u 46u 145u 26u "О©╫О©╫О©╫О©╫х╚О©╫О©╫уёО©╫"
     Pop $3
     SendMessage $3 ${WM_SETFONT} $8 1
     SetCtlColors $3 0xFFFFFF 0xF56C6C
     StrCpy $OptNo $3
 
-    ${NSD_CreateLabel} 0 80u 100% 14u "╣Ц╩Вхнр╩я║оН╪╢©╙й╪п╤тьё╩╟╢ Esc х║оШ║ё"
+    ${NSD_CreateLabel} 0 80u 100% 14u "О©╫О©╫О©╫О©╫О©╫р╩я║О©╫Н╪╢О©╫О©╫й╪п╤О©╫ьёО©╫О©╫О©╫ Esc х║О©╫О©╫О©╫О©╫"
     Pop $4
     StrCpy $Hint $4
     SendMessage $4 ${WM_SETFONT} $8 1
@@ -235,14 +235,14 @@ Function un.OptionsPage
 FunctionEnd
 
 Function un.OptionsPageLeave
-    ; ж╠╫с╟╢"╪лпЬ"юК©╙й╠ $KeepData хтн╙©уё╛п╤ть Section юО╟╢╠ёаТ╢╕юМё╛╡╩гЕйЩ╬щ
+    ; ж╠О©╫с╟О©╫"О©╫О©╫О©╫О©╫"О©╫К©╙й╠ $KeepData О©╫О©╫н╙О©╫уёО©╫п╤О©╫О©╫ Section О©╫О╟╢О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫
 FunctionEnd
 
-; ╣ЦмЙ╪╢й╠г╟╫Ьё╛╡╩сцты╤Ю╟╢р╩╢н"╪лпЬ"
+; О©╫О©╫О©╫Й╪╢й╠г╟О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫О©╫ы╤Ю╟╢р╩О©╫О©╫"О©╫О©╫О©╫О©╫"
 Function un.KeepClick
     StrCpy $KeepData 1
     SetCtlColors $OptYes 0x1668C8 0xC9E0FF
-    SendMessage $OptYes ${WM_SETTEXT} 0 "STR:йгё╗╠ёаТсц╩╖йЩ╬щё╘"
+    SendMessage $OptYes ${WM_SETTEXT} 0 "STR:О©╫гёО©╫О©╫О©╫О©╫О©╫О©╫ц╩О©╫О©╫О©╫О©╫щёО©╫"
     SendMessage $OptYes ${WM_PAINT} 0 0
     Sleep 200
     GetDlgItem $0 $HWNDPARENT 1
@@ -252,24 +252,24 @@ FunctionEnd
 Function un.WipeClick
     StrCpy $KeepData 0
     SetCtlColors $OptNo 0xFFFFFF 0xD94A4A
-    SendMessage $OptNo ${WM_SETTEXT} 0 "STR:╥Яё╗мЙх╚гЕ©уё╘"
+    SendMessage $OptNo ${WM_SETTEXT} 0 "STR:О©╫О©╫О©╫О©╫х╚О©╫О©╫уёО©╫"
     SendMessage $OptNo ${WM_PAINT} 0 0
     Sleep 200
     GetDlgItem $0 $HWNDPARENT 1
     SendMessage $0 ${BM_CLICK} 0 0
 FunctionEnd
 
-; ╠х╫оряв╟ WinFsp сК╩Ыоъ 2.2.0.0ё╨$WfRecent=1 бЗвЦр╙гСё╛0 ╧Щ╬и║ё
-; йДхК $WfVerMSё╗GetDLLVersion ╥╣╩ь╣д╦ъ DWORDё╛╦ъвж major║╒╣мвж minorё╘
+; О©╫х╫О©╫О©╫О©╫в╟ WinFsp О©╫О©╫О©╫О©╫О©╫ 2.2.0.0О©╫О©╫$WfRecent=1 О©╫О©╫О©╫О©╫р╙О©╫О©╫0 О©╫О©╫О©╫и║О©╫
+; О©╫О©╫О©╫О©╫ $WfVerMSО©╫О©╫GetDLLVersion О©╫О©╫О©╫ь╣д╦О©╫ DWORDО©╫О©╫О©╫О©╫О©╫О©╫ majorО©╫О©╫О©╫О©╫О©╫О©╫ minorО©╫О©╫
 Function WfIsRecent
     Push $0
     Push $1
     IntOp $0 $WfVerMS >> 16
     IntOp $1 $WfVerMS & 0x0000FFFF
-    ; majorё╨=2 ╪лпЬ╠х minorё╩>2 бЗвЦё╩<2 ╧Щ╬и
+    ; majorО©╫О©╫=2 О©╫О©╫О©╫О©╫О©╫О©╫ minorО©╫О©╫>2 О©╫О©╫О©╫Цё╩<2 О©╫О©╫О©╫О©╫
     IntCmp $0 2 WfCmpMinor WfRecent WfOld
 WfCmpMinor:
-    ; minorё╨>=2 бЗвЦё╩<2 ╧Щ╬и
+    ; minorО©╫О©╫>=2 О©╫О©╫О©╫Цё╩<2 О©╫О©╫О©╫О©╫
     IntCmp $1 2 WfRecent WfRecent WfOld
 WfRecent:
     StrCpy $WfRecent 1

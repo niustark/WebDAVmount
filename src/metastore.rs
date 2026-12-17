@@ -72,11 +72,17 @@ impl MetaStore {
         if rec.path != path {
             return None;
         }
+        let parent = path.trim_end_matches('/');
         let entries = rec
             .entries
             .into_iter()
             .map(|e| DavEntry {
-                path: format!("{}/{}", path.trim_end_matches('/'), e.name),
+                // 根目录下不能拼成 "/名字"，否则后续 PROPFIND 会多一个前导斜杠
+                path: if parent.is_empty() {
+                    e.name.clone()
+                } else {
+                    format!("{}/{}", parent, e.name)
+                },
                 name: e.name,
                 is_dir: e.is_dir,
                 size: e.size,
@@ -93,19 +99,11 @@ impl MetaStore {
         let _ = std::fs::remove_file(file);
     }
 
-    /// 存一份列表；内容没变化就不写盘，避免频繁擦写
+    /// 存一份列表。注意：内容没变也要写——
+    /// `saved` 表示「这份列表是什么时候拿到的」，不刷新它的话，
+    /// 一条空记录会永远算过期，list_dir 每 10 秒又去重拉一次，白耗流量。
     pub fn save(&self, mount: &str, path: &str, entries: &[DavEntry]) {
         let file = self.file_for(mount, path);
-        if let Some((old, _)) = self.load(mount, path) {
-            if old.len() == entries.len()
-                && old
-                    .iter()
-                    .zip(entries)
-                    .all(|(a, b)| a.name == b.name && a.size == b.size && a.is_dir == b.is_dir)
-            {
-                return;
-            }
-        }
         let rec = DirRec {
             path: path.to_string(),
             saved: now_secs(),
