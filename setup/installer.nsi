@@ -1,5 +1,5 @@
 !define PRODUCT_NAME "WebDavMount"
-!define PRODUCT_VERSION "0.1.4"
+!define PRODUCT_VERSION "0.1.5"
 ; �����뿪ʼ�˵�����ʾ�����֣��������Խ� WebDavMount.exe��
 !define SHORTCUT_NAME "WebDAV������"
 !define DEFAULT_INSTDIR "D:\Program Files\WebDavMount"
@@ -11,7 +11,7 @@
 !define MUI_UNICON "app.ico"
 
 Name "${PRODUCT_NAME}"
-OutFile "WebDAV������_v0.1.3_Setup.exe"
+OutFile "WebDAV������_v0.1.5_Setup.exe"
 InstallDir "${DEFAULT_INSTDIR}"
 InstallDirRegKey HKCU "Software\WebDavMount" "InstallPath"
 RequestExecutionLevel admin
@@ -21,11 +21,9 @@ RequestExecutionLevel admin
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 
-; ж��ҳ���ס�û���ѡ��1 = �����û����ݣ�0 = ��ȫ���
-Var KeepData
+; ж��ҳ���ס�û���ѡ��? = �����û����ݣ�0 = ��ȫ���?Var KeepData
 ; ж��ҳ����ɫ��ľ�����ö������������� $R0-$R9��MUI ��ҳ�����Ḳ�� R �Ĵ�����
-; �ص��������ֵ�ͻ����ɫ�ĵ���Ч����ϡ�
-Var OptYes
+; �ص��������ֵ�ͻ����ɫ�ĵ���Ч����ϡ�?Var OptYes
 Var OptNo
 Var Hint
 ; WinFsp ������Զ��������R �Ĵ����ᱻ MUI ҳ�渲�ǣ����ܿ纯��������
@@ -33,7 +31,7 @@ Var WfDll
 Var WfVerMS
 Var WfRecent
 
-; ж�ؽ������Զ���ҳ���ϵͳȷ�Ͽ�����"����/���"������ť���İ�����ɫ�����Լ���
+; ж�ؽ������Զ���ҳ���ϵͳȷ�Ͽ�����?����/���?������ť���İ�����ɫ�����Լ���
 UninstPage custom un.OptionsPage un.OptionsPageLeave
 !insertmacro MUI_UNPAGE_INSTFILES
 
@@ -41,15 +39,15 @@ UninstPage custom un.OptionsPage un.OptionsPageLeave
 
 Section "�������ļ�"
     ; �������� winfsp-x64.dll �����ڰ�װ��Ŀ¼����ͨ·������������ SxS\sxs.<��ʶ>\bin��
-    ; WinFsp �� DLL ������·���ж��Ƿ�� SxS ��׺��·���ﺬ `\SxS\sxs.<��ʶ>\` �Ż�ȥ��
+    ; WinFsp �� DLL ������·���ж��Ƿ��?SxS ��׺��·���ﺬ `\SxS\sxs.<��ʶ>\` �Ż�ȥ��
     ; SxS ����ʵ�� `WinFsp+<��ʶ>`����ͨ·�����߻����������� `WinFsp`���豸���޺�׺����
     ; ������ʹ SxS ����ʵ����/δע�ᣬ����Ҳ����ϵͳ���������������ء�
     SetOutPath "$INSTDIR"
     File "WebDavMount.exe"
     File "WebDavMount.ico"
     File "winfsp-x64.dll"
-    ; WinFsp ��������ʱ��װ�����ɾ������ϼ�ⲻ����װ WinFsp ʱ�����·����̾�Ĭ��װ����
-    ; ��������ͷţ�����δװ WinFsp �ĵ���װ�ϱ�����Ҳ�Ҳ����̡�
+    ; WinFsp ��������ʱ��װ�����ɾ������ϼ�ⲻ�����?WinFsp ʱ�����·����̾�Ĭ��װ����
+    ; ��������ͷţ�����δ�?WinFsp �ĵ���װ�ϱ�����Ҳ�Ҳ����̡�
     File "WinFsp-x64.msi"
 
     ; �������ڰ汾������ SxS ��Ŀ¼���Ŀ¼�ɱ�ƽ�ļ�������������ݿ�ִ���ļ�
@@ -58,8 +56,7 @@ Section "�������ļ�"
     RMDir /r "$INSTDIR\SxS"
     CreateDirectory "$INSTDIR\Cache"
 
-    ; �ϴ�ж����ѡ�������ݣ���������úͻ����ذ�װĿ¼
-    ${GetParent} "$INSTDIR" $R2
+    ; �ϴ�ж����ѡ�������ݣ���������úͻ����ذ�װĿ�?    ${GetParent} "$INSTDIR" $R2
     StrCpy $R3 "$R2\WebDavMount-�û�����"
     ${If} ${FileExists} "$R3\config.json"
         ${If} ${FileExists} "$INSTDIR\config.json"
@@ -85,7 +82,7 @@ Section "�������ļ�"
     ${EndIf}
     RMDir "$R3"
 
-    ; ---- �����װ WinFsp��ע��� InstallDir ���ȣ������Զ��尲װĿ¼����Ĭ��Ŀ¼���� ----
+    ; ---- ������?WinFsp��ע���?InstallDir ���ȣ������Զ��尲װĿ¼����Ĭ��Ŀ¼���� ----
     StrCpy $WfDll ""
     ; 32 λ NSIS �� 64 λϵͳ�� HKLM\SOFTWARE �ᱻ�ض��� WOW6432Node������������һ��
     ReadRegStr $R3 HKLM "SOFTWARE\WOW6432Node\WinFsp" "InstallDir"
@@ -105,16 +102,16 @@ Section "�������ļ�"
         ${EndIf}
     ${EndIf}
 
-    ; ���ҵ� dll�����汾�����ڻ��� 2.2 ��Ϊ���ɣ�������� msi �������������汾����/�� dll��Ҳ��ȱʧ����
+    ; ���ҵ� dll�����汾�����ڻ��� 2.2 ��Ϊ���ɣ��������?msi �������������汾����/�� dll��Ҳ��ȱʧ����
     ${If} $WfDll != ""
         GetDLLVersion "$WfDll" $WfVerMS $R4
         IfErrors WfNeedInstall
         Call WfIsRecent
         ${If} $WfRecent = 1
-            DetailPrint "�Ѽ�⵽���õ� WinFsp���������������װ"
+            DetailPrint "�Ѽ�⵽���õ�?WinFsp����������������?
             Goto SkipWinFsp
         ${EndIf}
-        DetailPrint "��⵽�ɰ� WinFsp�����������װ������"
+        DetailPrint "��⵽�ɰ�?WinFsp�����������װ������?
     ${EndIf}
 
 WfNeedInstall:
@@ -129,10 +126,10 @@ WfNeedInstall:
         ${ElseIf} $R2 = 3010
             DetailPrint "WinFsp ����ʱ��װ�ɹ��������������Ժ��ٹ���"
         ${Else}
-            MessageBox MB_ICONEXCLAMATION|MB_OK "WinFsp ������װʧ�ܣ������� $R2����$\n$\n����ԭ�򣺾ɰ� WinFsp �������У�����ڰ�װ������$\n�����ڡ�Ӧ�ú͹��ܡ���ж�ؾɰ� WinFsp���������Ժ������ԣ�$\nҲ���ֶ���װ��Ŀ¼�µ� WinFsp-x64.msi��"
+            MessageBox MB_ICONEXCLAMATION|MB_OK "WinFsp ������װʧ�ܣ������� $R2����$\n$\n����ԭ�򣺾ɰ� WinFsp �������У�����ڰ�װ������?\n�����ڡ�Ӧ�ú͹��ܡ���ж�ؾɰ� WinFsp���������Ժ������ԣ�$\nҲ���ֶ���װ��Ŀ¼�µ� WinFsp-x64.msi��"
         ${EndIf}
     ${Else}
-        DetailPrint "δ��⵽ WinFsp���Ұ�װ��δ���� MSI�����ֶ���װ WinFsp"
+        DetailPrint "δ���?WinFsp���Ұ�װ��δ���� MSI�����ֶ���װ WinFsp"
     ${EndIf}
 
 SkipWinFsp:
@@ -148,8 +145,7 @@ SectionEnd
 
 Section "ж�س���"
     WriteUninstaller "$INSTDIR\uninstall.exe"
-    ; ��ʼ�˵����һ��ж����ڣ���������ͼ�����һ��
-    CreateShortCut "$SMPROGRAMS\${PRODUCT_NAME}\ж�� ${SHORTCUT_NAME}.lnk" "$INSTDIR\uninstall.exe" "" "$INSTDIR\uninstall.exe" 0
+    ; ��ʼ�˵����һ��ж����ڣ���������ͼ�����һ��?    CreateShortCut "$SMPROGRAMS\${PRODUCT_NAME}\ж�� ${SHORTCUT_NAME}.lnk" "$INSTDIR\uninstall.exe" "" "$INSTDIR\uninstall.exe" 0
 SectionEnd
 
 Section "Uninstall"
@@ -157,8 +153,7 @@ Section "Uninstall"
     ${GetParent} "$INSTDIR" $R0
     StrCpy $R1 "$R0\WebDavMount-�û�����"
 
-    ; ѡ����ж��ҳ������ɣ���Ĭж�ز���ҳ�棬$KeepData Ϊ��ʱ����������������ű���ɾ��
-    ${If} $KeepData != "0"
+    ; ѡ����ж��ҳ������ɣ���Ĭж�ز���ҳ��?KeepData Ϊ��ʱ����������������ű���ɾ��?    ${If} $KeepData != "0"
         DetailPrint "�����û����úͻ��浽 $R1"
         CreateDirectory "$R1"
         IfFileExists "$INSTDIR\config.json" 0 +2
@@ -184,12 +179,11 @@ Section "Uninstall"
     DeleteRegKey HKCU "Software\WebDavMount"
 SectionEnd
 
-; ---------------- ж��ҳ���ǣ������û����ݣ� / ����ȫ��գ� ----------------
-; ����ѡ����������ɫ�飬�����ԭ��ѹ��һ����ͣһ����ǰ����
-;   ���� = ǳ���� + ����   #ECF5FF / #409EFF   ���� #C9E0FF / #1668C8
-;   ��� = ɺ����� + ���� #F56C6C / #FFFFFF   ���� #D94A4A / #FFFFFF
+; ---------------- ж��ҳ���ǣ������û����ݣ� / ����ȫ��գ�?----------------
+; ����ѡ����������ɫ�飬�����ԭ��ѹ��һ����ͣһ����ǰ����?;   ���� = ǳ���� + ����   #ECF5FF / #409EFF   ���� #C9E0FF / #1668C8
+;   ���?= ɺ�����?+ ���� #F56C6C / #FFFFFF   ���� #D94A4A / #FFFFFF
 ; �����ӣ�SetCtlColors �ڱ��� NSIS 3.13 �� 0xRRGGBB ������
-; ��ɫ������߳��� Sleep �ﲻ����Ϣѭ�����ػ�Ҫ�Լ�����WM_SETTEXT ����ʧЧ + WM_PAINT ���̻���
+; ��ɫ������߳���?Sleep �ﲻ����Ϣѭ�����ػ�Ҫ�Լ�����WM_SETTEXT ����ʧЧ + WM_PAINT ���̻���
 ; ���Ҫ�����Զ���ȫ�ֱ����MUI �Ḳ�� $R0-$R9��
 !define OPT_BAR_STYLE "${DEFAULT_STYLES}|${WS_TABSTOP}|${SS_NOTIFY}|${SS_CENTER}|${SS_CENTERIMAGE}|${WS_BORDER}"
 
@@ -217,13 +211,13 @@ Function un.OptionsPage
     SetCtlColors $2 0x409EFF 0xECF5FF
     StrCpy $OptYes $2
 
-    nsDialogs::CreateControl "STATIC" "${OPT_BAR_STYLE}" 0 152u 46u 145u 26u "����ȫ��գ�"
+    nsDialogs::CreateControl "STATIC" "${OPT_BAR_STYLE}" 0 152u 46u 145u 26u "����ȫ��գ�?
     Pop $3
     SendMessage $3 ${WM_SETFONT} $8 1
     SetCtlColors $3 0xFFFFFF 0xF56C6C
     StrCpy $OptNo $3
 
-    ${NSD_CreateLabel} 0 80u 100% 14u "�����һѡ���ʼж�أ��� Esc ȡ����"
+    ${NSD_CreateLabel} 0 80u 100% 14u "�����һѡ���ʼж�أ���?Esc ȡ����"
     Pop $4
     StrCpy $Hint $4
     SendMessage $4 ${WM_SETFONT} $8 1
@@ -252,14 +246,14 @@ FunctionEnd
 Function un.WipeClick
     StrCpy $KeepData 0
     SetCtlColors $OptNo 0xFFFFFF 0xD94A4A
-    SendMessage $OptNo ${WM_SETTEXT} 0 "STR:����ȫ��գ�"
+    SendMessage $OptNo ${WM_SETTEXT} 0 "STR:����ȫ��գ�?
     SendMessage $OptNo ${WM_PAINT} 0 0
     Sleep 200
     GetDlgItem $0 $HWNDPARENT 1
     SendMessage $0 ${BM_CLICK} 0 0
 FunctionEnd
 
-; �Ƚ���װ WinFsp ����� 2.2.0.0��$WfRecent=1 ����Ҫ��0 ���ɡ�
+; �Ƚ���װ WinFsp �����?2.2.0.0��$WfRecent=1 ����Ҫ��0 ���ɡ�
 ; ���� $WfVerMS��GetDLLVersion ���صĸ� DWORD������ major������ minor��
 Function WfIsRecent
     Push $0

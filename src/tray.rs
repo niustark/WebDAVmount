@@ -39,9 +39,13 @@ pub fn request_quit() {
         unsafe { PostMessageW(main, WM_CLOSE, 0, 0) };
     }
     // 兜底：界面线程要是正卡在网络等待里，收不到 WM_CLOSE，
-    // 5 秒后自己结束进程，保证「退出」任何时候都退得掉
+    // 10 秒后先把盘符映射清掉再结束进程，保证「退出」任何时候都退得掉，
+    // 也不在「此电脑」里留下打不开的本地磁盘
     std::thread::spawn(|| {
-        std::thread::sleep(std::time::Duration::from_secs(5));
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        if quit_requested() {
+            crate::fs::cleanup_orphan_maps();
+        }
         unsafe {
             TerminateProcess(GetCurrentProcess(), 0);
         }

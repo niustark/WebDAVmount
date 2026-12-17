@@ -598,6 +598,15 @@ impl App {
         }
     }
 
+    /// 退出程序前把所有挂载停掉。
+    /// 不这么做的话 subst 盘符会留在会话里，「此电脑」里就挂着打不开的本地磁盘。
+    fn unmount_all(&mut self) {
+        let ids: Vec<String> = self.running.keys().cloned().collect();
+        for id in ids {
+            self.unmount(&id);
+        }
+    }
+
     fn instance(&self, id: &str) -> Option<&MountInstance> {
         self.instances.iter().find(|x| x.id == id)
     }
@@ -1009,7 +1018,9 @@ impl eframe::App for App {
         // 点窗口的 × 只是收进托盘，程序继续在后台挂载；
         // 只有托盘菜单里的「退出」才真正结束进程。
         if tray::quit_requested() {
-            tray::log("收到退出请求，关闭进程");
+            tray::log("收到退出请求，先卸载所有挂载再退出");
+            // 托盘那边 5 秒后会强杀进程兜底，所以清理必须抢在前面做完
+            self.unmount_all();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         } else if ctx.input(|i| i.viewport().close_requested()) {
             if tray::icon_ok() {
@@ -1647,6 +1658,10 @@ fn main() -> eframe::Result<()> {
     }
     #[cfg(windows)]
     preload_system_winfsp();
+    // 先把上个进程（被强杀、崩溃）留下的盘符映射清干净，
+    // 否则「此电脑 → 其他」里一直挂着几个打不开的本地磁盘
+    #[cfg(windows)]
+    fs::cleanup_orphan_maps();
     // 托盘图标：左键切换主窗口，右键菜单退出
     #[cfg(windows)]
     tray::spawn();
@@ -1657,7 +1672,7 @@ fn main() -> eframe::Result<()> {
             .with_icon(app_icon()),
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         &main_window_title(),
         options,
         Box::new(|cc| {
@@ -1665,5 +1680,9 @@ fn main() -> eframe::Result<()> {
             apply_theme(&cc.egui_ctx);
             Ok(Box::new(App::new()))
         }),
-    )
+    );
+    // 主循环结束（含点 × 且托盘不可用时直接退出）后再兜一遍底
+    #[cfg(windows)]
+    fs::cleanup_orphan_maps();
+    result
 }

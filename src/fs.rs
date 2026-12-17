@@ -1618,50 +1618,61 @@ impl WebDavFs {
     }
 }
 
-/// 清掉「上一个进程留下的」盘符映射。
-///
-/// 程序被强杀、或异常退出时，WinFsp 的盘符符号链接会留在系统里指向一个已经死掉的卷。
-/// 新进程再挂同一个盘符时，Windows 仍然把请求发给那个死卷，
-/// 表现就是刚挂载几十秒内 `Y:\` 一直报「找不到路径」，等系统自己超时释放才恢复。
-///
-/// 只在「映射目标确实是我们 WinFsp 的卷」且「这个盘符现在读不出来」时才动手，
-/// 不会碰真实的磁盘/网络盘。
+/// 读盘符当前指向的内核对象（如 `\??\C:\...\WebDavMount\mnt\xxx` 或 `\Device\Volume{...}`）。
 #[cfg(windows)]
-fn clear_stale_mount(drive: char) -> bool {
+fn query_dos_target(drive: char) -> Option<String> {
     #[link(name = "kernel32")]
     extern "system" {
         fn QueryDosDeviceW(name: *const u16, target: *mut u16, max: u32) -> u32;
-        fn DefineDosDeviceW(flags: u32, name: *const u16, target: *const u16) -> i32;
     }
-    const DDD_RAW_TARGET_PATH: u32 = 0x0000_0001;
-    const DDD_REMOVE_DEFINITION: u32 = 0x0000_0002;
-
-    let letter = format!("{}:", drive);
-    let name: Vec<u16> = letter.encode_utf16().chain(std::iter::once(0)).collect();
+    let name: Vec<u16> = format!("{}:", drive)
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     let mut buf = [0u16; 1024];
     let n = unsafe { QueryDosDeviceW(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
     if n == 0 {
-        return false;
+        return None;
     }
-    let target = String::from_utf16_lossy(&buf[..n.min(buf.len() as u32) as usize]);
-    if !target.to_ascii_lowercase().contains("winfsp") {
+    Some(String::from_utf16_lossy(&buf[..n.min(buf.len() as u32) as usize]))
+}
+
+#[cfg(not(windows))]
+fn query_dos_target(_drive: char) -> Option<String> {
+    None
+}
+
+/// 这个盘符指向的是不是我们自己造的映射。
+/// 旧方案直接挂卷时目标是 WinFsp 的设备；现在挂到本地空目录再 subst 盘符，
+/// 目标是 `%LOCALAPPDATA%\WebDavMount\mnt\<id>`。两种都得认。
+fn is_our_mount_target(target: &str) -> bool {
+    let t = target.to_ascii_lowercase();
+    t.contains("winfsp") || t.contains("webdavmount\\mnt") || t.contains("webdavmount/mnt")
+}
+
+/// 清掉「上一个进程留下的」盘符映射。
+///
+/// 程序被强杀、或异常退出时，盘符映射会留在系统里指向一个已经死掉的卷/目录。
+/// 新进程再挂同一个盘符时，Windows 仍然把请求发给那个旧目标，
+/// 表现就是刚挂载几十秒内 `Y:\` 一直报「找不到路径」，等系统自己超时释放才恢复。
+///
+/// 只在「映射目标确实是我们自己造的」且「这个盘符现在读不出来」时才动手，
+/// 不会碰真实的磁盘/网络盘。
+#[cfg(windows)]
+fn clear_stale_mount(drive: char) -> bool {
+    let letter = format!("{}:", drive);
+    let target = match query_dos_target(drive) {
+        Some(t) => t,
+        None => return false,
+    };
+    if !is_our_mount_target(&target) {
         return false;
     }
     // 还读得出来，说明这个挂载是活的，不能拆
     if std::fs::read_dir(format!("{}:\\", drive)).is_ok() {
         return false;
     }
-    let target_w: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
-    let ok = unsafe {
-        DefineDosDeviceW(
-            DDD_REMOVE_DEFINITION | DDD_RAW_TARGET_PATH,
-            name.as_ptr(),
-            target_w.as_ptr(),
-        )
-    };
-    if ok == 0 {
-        return false;
-    }
+    unmap_drive(drive);
     crate::tray::log(&format!("已清理残留挂载 {} -> {}", letter, target));
     // 给内核一点时间把旧卷彻底放掉
     std::thread::sleep(Duration::from_millis(400));
@@ -1871,6 +1882,31 @@ fn unmap_drive(drive: char) {
 
 #[cfg(not(windows))]
 fn unmap_drive(_drive: char) {}
+
+/// 扫一遍所有盘符，把指向我们自己挂载目录的映射删掉。
+///
+/// 程序被强杀、崩溃、或退出流程没走完时，subst 映射会一直留在会话里，
+/// 目标目录却已经不在了——资源管理器「此电脑 → 其他」里于是挂着几个
+/// 打不开的「本地磁盘」。启动时和退出前各扫一遍就能收拾干净。
+#[cfg(windows)]
+pub fn cleanup_orphan_maps() {
+    let mut removed: Vec<String> = Vec::new();
+    for c in b'A'..=b'Z' {
+        let drive = c as char;
+        if let Some(target) = query_dos_target(drive) {
+            if is_our_mount_target(&target) {
+                unmap_drive(drive);
+                removed.push(format!("{}: -> {}", drive, target));
+            }
+        }
+    }
+    if !removed.is_empty() {
+        crate::tray::log(&format!("已清理残留盘符映射：{}", removed.join("；")));
+    }
+}
+
+#[cfg(not(windows))]
+pub fn cleanup_orphan_maps() {}
 
 /// WinFsp 卷在资源管理器里算「固定磁盘」，Windows 默认一律画硬盘图标，
 /// 跟别的不一样。这里按盘符写一条图标覆盖项，卸载时删掉。

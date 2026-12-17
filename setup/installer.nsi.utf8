@@ -1,5 +1,5 @@
 ﻿!define PRODUCT_NAME "WebDavMount"
-!define PRODUCT_VERSION "0.1.4"
+!define PRODUCT_VERSION "0.1.5"
 ; 桌面与开始菜单里显示的名字（程序本体仍叫 WebDavMount.exe）
 !define SHORTCUT_NAME "WebDAV挂载盘"
 !define DEFAULT_INSTDIR "D:\Program Files\WebDavMount"
@@ -11,7 +11,7 @@
 !define MUI_UNICON "app.ico"
 
 Name "${PRODUCT_NAME}"
-OutFile "WebDAV挂载盘_v0.1.4_Setup.exe"
+OutFile "WebDAV挂载盘_v0.1.5_Setup.exe"
 InstallDir "${DEFAULT_INSTDIR}"
 InstallDirRegKey HKCU "Software\WebDavMount" "InstallPath"
 RequestExecutionLevel admin
